@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tuwunel_core::{
 	Result, err, implement,
-	ruma::{EventId, OwnedEventId, RoomId, UserId},
+	ruma::{EventId, RoomId, UserId},
 	utils::BoolExt,
 };
 use tuwunel_service::Services;
@@ -27,6 +27,9 @@ mod event;
 
 #[path = "client/put.rs"]
 mod put;
+
+#[path = "client/react.rs"]
+mod react;
 
 #[path = "client/sync.rs"]
 mod sync;
@@ -91,16 +94,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.into_option()
 		.ok_or_else(|| err!("the read receipt did not clear the notification count"))?;
 
-	let annotation = json!({
-		"m.relates_to": {
-			"rel_type": "m.annotation",
-			"event_id": message,
-			"key": "\u{1f44d}",
-		},
-	});
-
 	sender
-		.send(&room, "m.reaction", "reaction", &annotation)
+		.react(&room, "reaction", &message, "\u{1f44d}")
 		.await?;
 
 	let busy = reader.sync(Some(since)).await?;
@@ -133,19 +128,6 @@ async fn sync(&self, since: Option<&str>) -> Result<Value> {
 }
 
 fn next_batch(response: &Value) -> Result<&str> { field(response, "next_batch") }
-
-#[implement(Client, params = "<'_>")]
-async fn send(
-	&self,
-	room_id: &RoomId,
-	event_type: &str,
-	txn_id: &str,
-	content: &Value,
-) -> Result<OwnedEventId> {
-	let path = format!("rooms/{room_id}/send/{event_type}/busy-round-{txn_id}");
-
-	self.put_event(&path, content).await
-}
 
 /// Whether the room's notification count settles on `want` before the
 /// deadline.

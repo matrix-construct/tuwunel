@@ -32,6 +32,9 @@ mod membership;
 #[path = "client/put.rs"]
 mod put;
 
+#[path = "client/react.rs"]
+mod react;
+
 #[expect(dead_code)] // Only the reply is used from the thread add-on.
 #[path = "client/thread.rs"]
 mod thread;
@@ -95,16 +98,9 @@ fn sending_clears_only_its_own_timeline_when_off() -> Result {
 		settle(&unread, [0, 1, 1]).await?;
 
 		// A reaction names no thread itself; it belongs to the one it reacts in.
-		let reaction = json!({
-			"m.relates_to": {
-				"rel_type": "m.annotation",
-				"event_id": reply_b,
-				"key": "+1",
-			},
-		});
-
-		let path = format!("rooms/{room}/send/m.reaction/reaction");
-		let sent = reader.put_event(&path, &reaction).await?;
+		let sent = reader
+			.react(room, "reaction", reply_b, "+1")
+			.await?;
 
 		expect_counts(&unread, [0, 1, 0]).await?;
 

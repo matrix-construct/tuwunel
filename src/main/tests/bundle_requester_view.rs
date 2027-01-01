@@ -60,6 +60,9 @@ mod plain_replies;
 #[path = "client/put.rs"]
 mod put;
 
+#[path = "client/react.rs"]
+mod react;
+
 #[path = "client/redact.rs"]
 mod redact;
 
@@ -1054,24 +1057,6 @@ async fn try_relations(
 	let path = format!("rooms/{room_id}/relations/{event_id}{rest}");
 
 	self.get_url(&self.client_url("v1/", &path)).await
-}
-
-#[implement(Client, params = "<'_>")]
-#[tracing::instrument(level = "debug", skip_all)]
-async fn react(
-	&self,
-	room_id: &RoomId,
-	txn_id: &str,
-	target: &EventId,
-	key: &str,
-) -> Result<OwnedEventId> {
-	let content = json!({
-		"m.relates_to": { "rel_type": "m.annotation", "event_id": target, "key": key },
-	});
-
-	let path = format!("rooms/{room_id}/send/m.reaction/{txn_id}");
-
-	self.put_event(&path, &content).await
 }
 
 #[implement(Client, params = "<'_>")]

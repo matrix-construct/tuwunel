@@ -28,6 +28,9 @@ mod membership;
 #[path = "client/put.rs"]
 mod put;
 
+#[path = "client/react.rs"]
+mod react;
+
 const AUTHOR_TOKEN: &str = "msc3664-disabled-author-access-token";
 const READER_TOKEN: &str = "msc3664-disabled-reader-access-token";
 
@@ -135,7 +138,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.notification_count(&author, &room)
 		.await;
 
-	reader.react(&room, &mine, "t3").await?;
+	reader.react(&room, "t3", &mine, "👍").await?;
 
 	if notified(services, &author, &room, baseline.saturating_add(1)).await {
 		return Err!("a reaction notified while push.msc3664_related_event_match was off");

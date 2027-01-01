@@ -39,6 +39,9 @@ mod membership;
 #[path = "client/put.rs"]
 mod put;
 
+#[path = "client/react.rs"]
+mod react;
+
 const AUTHOR_TOKEN: &str = "msc3664-related-event-match-author-token";
 const READER_TOKEN: &str = "msc3664-related-event-match-reader-token";
 
@@ -107,7 +110,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.notification_count(&author, &room)
 		.await;
 
-	reader.react(&room, &mine, "t2").await?;
+	reader.react(&room, "t2", &mine, "👍").await?;
 
 	if notified(services, &author, &room, before.saturating_add(1))
 		.await
@@ -142,7 +145,7 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		.notification_count(&author, &room)
 		.await;
 
-	reader.react(&room, &theirs, "t4").await?;
+	reader.react(&room, "t4", &theirs, "👍").await?;
 
 	// The same rule sees a relation whose target the author did not send, so it
 	// must fall through to the default rule suppressing reactions.
@@ -290,7 +293,7 @@ async fn cross_room_relations_are_not_followed(
 		.notification_count(author, room)
 		.await;
 
-	reader.react(room, &hidden, "t8").await?;
+	reader.react(room, "t8", &hidden, "👍").await?;
 
 	if notified(services, author, room, baseline.saturating_add(1)).await {
 		return Err!("a relation into another room was followed");
@@ -346,7 +349,7 @@ async fn private_fields_are_not_matched(
 		.highlight_count(author, room)
 		.await;
 
-	reader.react(room, &control, "t11").await?;
+	reader.react(room, "t11", &control, "👍").await?;
 
 	if highlighted(services, author, room, before.saturating_add(1))
 		.await
@@ -360,7 +363,7 @@ async fn private_fields_are_not_matched(
 		.highlight_count(author, room)
 		.await;
 
-	reader.react(room, &marked, "t12").await?;
+	reader.react(room, "t12", &marked, "👍").await?;
 
 	if highlighted(services, author, room, baseline.saturating_add(1)).await {
 		return Err!("a rule on the related event's device marker matched");
