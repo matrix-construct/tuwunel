@@ -1,71 +1,49 @@
 #!/bin/bash
 #
-# Resolve the digests the image attestations sign (publish.yml).
+# Carry image digests from Containers to the jobs that list and sign them
+# (publish.yml).
 #
-#   digest.sh image    the variant image one Containers leg pushed
-#   digest.sh push     validate both lists and push them for Delivery
-#   digest.sh lists    the manifest lists Delivery pushed for this ref
+#   digest.sh push        validate both lists and push them for Delivery
+#   digest.sh lists       the manifest lists Delivery pushed for this ref
+#   digest.sh subjects    every image and list this run pushed, for signing
 #
-# image and lists write outputs for actions/attest: the image name without a tag,
-# and the sha256 digest it resolved to. A tag that does not resolve fails the
-# step; attesting a guess is worse than attesting nothing.
+# A digest that is missing or does not resolve fails the step; attesting a
+# guess is worse than attesting nothing.
 #
 set -euo pipefail
 
 # From the step's env: block.
 : "${ghcr_repo:?}"
 : "${docker_repo:?}"
-: "${ref_name:?}"
 
 ghcr_name="ghcr.io/${ghcr_repo}"
 docker_name="docker.io/${docker_repo}"
 
-digest_of() {
-	local ref="$1"
-	local digest
+checked() {
+	local what="$1"
+	local digest="$2"
 
-	digest="$(docker buildx imagetools inspect "$ref" --format '{{println .Manifest.Digest}}')" || return 1
 	if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-		echo "::error::No digest for ${ref}: ${digest}" >&2
+		echo "::error::No digest for ${what}: ${digest}" >&2
 		return 1
 	fi
 
 	echo "$digest"
 }
 
-image() {
-	local name tag digest
+digest_of() {
+	local ref="$1"
+	local digest
 
-	# The Containers leg this one mirrors, from the matrix.
-	: "${registry:?}"
-	: "${cargo_profile:?}"
-	: "${feat_set:?}"
-	: "${sys_target:?}"
-
-	case "$registry" in
-	ghcr_io)    name="$ghcr_name" ;;
-	docker_io)  name="$docker_name" ;;
-	*)
-		echo "::error::Unknown registry ${registry}"
-		exit 1
-		;;
-	esac
-
-	# The tag docker/bake.hcl gives each variant it pushes.
-	tag="${ref_name}-${cargo_profile}-${feat_set}-${sys_target}"
-	digest="$(<"${digest_file:?}")"
-	[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-
-	echo "${name}:${tag} ${digest}"
-	{
-		echo "name=${name}"
-		echo "digest=${digest}"
-	} >> "$GITHUB_OUTPUT"
+	digest="$(docker buildx imagetools inspect "$ref" --format '{{println .Manifest.Digest}}')" || return 1
+	checked "$ref" "$digest"
 }
 
 push() {
 	local LC_ALL=C    # Target name order puts x86_64-v1 before x86_64-v3.
 	local name registry target digest variants
+
+	: "${ref_name:?}"
 
 	cd "$HOME/.docker/bundles/$GITHUB_REPOSITORY/$GITHUB_RUN_ID"
 	DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/manifests.XXXXXXXX")"
@@ -115,7 +93,7 @@ push() {
 }
 
 lists() {
-	local tags=("$ref_name")
+	local tags=("${ref_name:?}")
 	local -A names=(
 		[ghcr]="$ghcr_name"
 		[docker]="$docker_name"
@@ -149,19 +127,54 @@ lists() {
 			want="$digest"
 		done
 
-		{
-			echo "${registry}_name=${name}"
-			echo "${registry}_digest=${want}"
-		} >> "$GITHUB_OUTPUT"
+		echo "${registry}_digest=${want}" >> "$GITHUB_OUTPUT"
 	done
 }
 
+subjects() {
+	local leg registry digest
+	local rows=()
+	local -A names=(
+		[ghcr_io]="$ghcr_name"
+		[docker_io]="$docker_name"
+	)
+
+	# Each Containers leg left digest-<registry>-<variant>/digest.
+	for leg in "${digest_dir:?}"/digest-*; do
+		registry="${leg##*/digest-}"
+		registry="${registry%%-*}"
+
+		digest="$(checked "$leg" "$(<"$leg/digest")")"
+
+		echo "${leg##*/digest-} ${digest}"
+		rows+=("${digest#sha256:}  ${names[$registry]}")
+	done
+
+	# One signature covers them all, so an image left out of it would go
+	# unnoticed.
+	if (( ${#rows[@]} != ${job_total:?} )); then
+		echo "::error::${#rows[@]} image digests from ${job_total} Containers legs"
+		exit 1
+	fi
+
+	# Without Delivery the images are public but there are no lists.
+	if [[ "${delivery:?}" == success ]]; then
+		digest="$(checked "the ghcr_io list" "${ghcr_digest:-}")"
+		rows+=("${digest#sha256:}  ${ghcr_name}")
+
+		digest="$(checked "the docker_io list" "${docker_digest:-}")"
+		rows+=("${digest#sha256:}  ${docker_name}")
+	fi
+
+	printf '%s\n' "${rows[@]}" > "$RUNNER_TEMP/SUBJECTS"
+}
+
 case "${1:-}" in
-image)  image ;;
-push)   push ;;
-lists)  lists ;;
+push)      push ;;
+lists)     lists ;;
+subjects)  subjects ;;
 *)
-	echo "usage: $0 image|push|lists" >&2
+	echo "usage: $0 push|lists|subjects" >&2
 	exit 2
 	;;
 esac

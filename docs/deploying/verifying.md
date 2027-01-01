@@ -102,6 +102,13 @@ gh attestation verify "oci://docker.io/jevolk/tuwunel:$tag" --repo matrix-constr
 does not exist. Without it, `gh` reads an empty `--source-digest` as no
 requirement and checks less than you asked for.
 
+The three commands read the attestations from GitHub, which stores them. Some
+tools look in the container registry (the service you download the image from)
+instead. `gh attestation verify` does this when you add `--bundle-from-oci`.
+For releases after 2.1.1, such a tool finds an attestation only on Docker Hub,
+and only for the multi-platform image that a tag like `vX.Y.Z` names. For any
+other image, leave out `--bundle-from-oci` so that `gh` reads from GitHub.
+
 Tuwunel is built on self-hosted runners, so `--deny-self-hosted-runners`
 rejects these attestations. An attestation records where a file was built. It
 does not show that the build machine was uncompromised.

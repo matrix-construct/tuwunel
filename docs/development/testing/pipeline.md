@@ -428,15 +428,26 @@ images before it pushes either one. A rerun of a `main` push whose commit is
 no longer the head of `main` pushes its list under the commit SHA instead and
 leaves the rolling `main` tag to the newer run.
 
-After `delivery`, the `images` job attests each pushed image, one at a time,
-by the digest its `containers` job uploaded, and `delivery` attests each
-registry's manifest list.
-The attestations are stored in the registries. A failed Pages deployment skips
-`delivery` but not the image attestations.
-
 | Manifest tag | Applied to |
 |---|---|
 | `main` | `main` branch pushes |
 | Release tag name | Every release tag, including tags containing `-draft` |
 | `preview` | Every release tag without `-draft`, including `-rc`, `-pre` and final releases |
 | `latest` | Final release tags (no `-draft`, `-pre` or `-rc` in the name) |
+
+#### Image Attestations (`attestations`)
+
+The `attestations` job runs on `main` and release tags once `containers`
+succeeds, and waits for `delivery` to finish. It signs one attestation that
+covers every pushed image and both manifest lists, using the digests that
+`containers` uploaded and `delivery` resolved. A missing digest fails the job.
+If `delivery` fails or is skipped, as after a failed Pages deployment, the
+attestation covers the images without the lists.
+
+GitHub stores the attestations. When `delivery` succeeds, the job also signs one
+for the Docker Hub manifest list alone and pushes it to Docker Hub, for tools
+that only look in the registry. It pushes none to `ghcr.io`, where every
+attestation would show up as another tag on the package page.
+
+If this job fails, the images are already public and may not be attested. Rerun
+the job to sign them. A rerun pushes no images and moves no tags.
