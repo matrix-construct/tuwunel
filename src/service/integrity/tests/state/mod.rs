@@ -29,7 +29,7 @@ use crate::{
 		timeline::Mapped,
 	},
 	test_utils::{
-		damage, damage_state, fixture, mixed_fixture, mixed_route, pdu_json, set_room_state,
+		damage, damage_state, fixture, manifold_fixture, manifold_room, pdu_json, set_room_state,
 		store_unplaced_state, with_field, with_state_key, without_admin_room,
 	},
 };
@@ -144,13 +144,13 @@ async fn room_version_reads_the_accepted_create_copy_first() -> Result {
 
 #[tokio::test]
 async fn checked_reads_route_by_meta_row() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let room_id = &mixed.room_id;
+	let room_id = &seeded.room_id;
 	let members = [
 		(user_id!("@alice:localhost"), Some(MembershipState::Join)),
 		(user_id!("@bob:localhost"), Some(MembershipState::Leave)),
@@ -194,8 +194,8 @@ async fn checks_report_damaged_manifold_rows_and_go_on() -> Result {
 	};
 
 	let services = &fixture.services;
-	let mixed = mixed_route(services).await?;
-	let (room, [anchor, _, side]) = (&mixed.room_id, mixed.manifold);
+	let seeded = manifold_room(services).await?;
+	let (room, [anchor, _, side]) = (&seeded.room_id, seeded.versions);
 	let alice = user_id!("@alice:localhost");
 	let members = [alice, user_id!("@bob:localhost"), user_id!("@carol:localhost")];
 

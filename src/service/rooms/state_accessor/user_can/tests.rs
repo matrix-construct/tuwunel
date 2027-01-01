@@ -25,7 +25,7 @@ use crate::{
 		short::ShortRoomId, state_cache::MembershipUpdate, state_compressor::CompressedState,
 	},
 	test_utils::{
-		compress_state, fixture, membership_update, mixed_fixture, pdu_json, save_event_state,
+		compress_state, fixture, manifold_fixture, membership_update, pdu_json, save_event_state,
 		save_room_state, with_state_key,
 	},
 };
@@ -384,7 +384,7 @@ async fn history_visibility_change_is_judged_by_the_value_it_sets() -> Result {
 
 #[tokio::test]
 async fn visibility_resolves_the_event_state_once() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
@@ -393,19 +393,19 @@ async fn visibility_resolves_the_event_state_once() -> Result {
 	let (alice, dave) = (user_id!("@alice:localhost"), user_id!("@dave:localhost"));
 	let opening = event_id!("$opening");
 	let content = json!({ "history_visibility": "shared" });
-	let pdu = pdu_json(opening, &mixed.room_id, alice, "m.room.history_visibility", &content);
+	let pdu = pdu_json(opening, &seeded.room_id, alice, "m.room.history_visibility", &content);
 	let shortroomid = services
 		.short
-		.get_shortroomid(&mixed.room_id)
+		.get_shortroomid(&seeded.room_id)
 		.await?;
 
 	store(services, shortroomid, 1, opening, &with_state_key(pdu, ""));
 
-	let message = services.timeline.get_pdu(&mixed.message).await?;
+	let message = services.timeline.get_pdu(&seeded.message).await?;
 	let change = services.timeline.get_pdu(opening).await?;
 	let sent = services
 		.short
-		.get_shorteventid(&mixed.message)
+		.get_shorteventid(&seeded.message)
 		.await?;
 
 	let opened = services
@@ -421,7 +421,7 @@ async fn visibility_resolves_the_event_state_once() -> Result {
 		Ok((resolved, sees?))
 	};
 
-	let base = mixed.record_first(services, [sent, opened]);
+	let base = seeded.record_first(services, [sent, opened]);
 
 	for (user_id, sees) in [(alice, true), (dave, false)] {
 		let answer = accessor
@@ -435,7 +435,7 @@ async fn visibility_resolves_the_event_state_once() -> Result {
 	}
 
 	let visibility = accessor
-		.history_visibility_at(&mixed.message)
+		.history_visibility_at(&seeded.message)
 		.await;
 
 	assert_eq!(visibility, Some(HistoryVisibility::Joined), "the visibility at {base}");

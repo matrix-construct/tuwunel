@@ -44,7 +44,7 @@ use crate::{
 		state_compressor::CompressedState,
 	},
 	test_utils::{
-		compress_state, fixture, missed, mixed_cells, mixed_fixture, owned_id, refused,
+		compress_state, fixture, manifold_cells, manifold_fixture, missed, owned_id, refused,
 		save_room_state, unmap_event,
 	},
 };
@@ -291,7 +291,7 @@ async fn keyed_reads_give_each_entry_its_key() -> Result {
 
 #[tokio::test]
 async fn point_reads_route_by_meta_row() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
@@ -309,50 +309,50 @@ async fn point_reads_route_by_meta_row() -> Result {
 	let visibilities =
 		[HistoryVisibility::Joined, HistoryVisibility::Joined, HistoryVisibility::Invited];
 
-	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		let version = &accessor.route(manifold).await?;
+	for (index, handle) in seeded.versions.into_iter().enumerate() {
+		let version = &accessor.route(handle).await?;
 
-		for (event_type, state_key, held) in mixed_cells() {
+		for (event_type, state_key, held) in manifold_cells() {
 			let cell = (&event_type, state_key);
 			let expected = expected_cell_reads(services, held[index]).await?;
-			let by_handle = cell_reads(accessor, manifold, cell).await;
+			let by_handle = cell_reads(accessor, handle, cell).await;
 			let by_version = cell_reads(accessor, version, cell).await;
 
 			assert!(
 				holds(&by_handle, &expected),
-				"{event_type} {state_key:?} at {manifold}: {by_handle:?}, not {expected:?}"
+				"{event_type} {state_key:?} at {handle}: {by_handle:?}, not {expected:?}"
 			);
 
 			assert!(
 				holds(&by_version, &expected),
-				"{event_type} {state_key:?} by the version of {manifold}: {by_version:?}"
+				"{event_type} {state_key:?} by the version of {handle}: {by_version:?}"
 			);
 		}
 
 		for (user_id, memberships) in users {
 			let expected = expected_member_reads(memberships[index]);
-			let by_handle = member_reads(accessor, manifold, user_id).await?;
+			let by_handle = member_reads(accessor, handle, user_id).await?;
 			let by_version = member_reads(accessor, version, user_id).await?;
 
-			assert_eq!(by_handle, expected, "{user_id} at {manifold}");
-			assert_eq!(by_version, expected, "{user_id} by the version of {manifold}");
+			assert_eq!(by_handle, expected, "{user_id} at {handle}");
+			assert_eq!(by_version, expected, "{user_id} by the version of {handle}");
 		}
 
 		let expected = &visibilities[index];
 		let answers = [
-			accessor.try_history_visibility(manifold).await?,
+			accessor.try_history_visibility(handle).await?,
 			accessor.try_history_visibility(version).await?,
-			accessor.history_visibility(manifold).await,
+			accessor.history_visibility(handle).await,
 			accessor.history_visibility(version).await,
 		];
 
 		assert!(
 			answers.iter().all(|answer| answer.eq(expected)),
-			"{manifold} answered {answers:?}, not {expected:?}"
+			"{handle} answered {answers:?}, not {expected:?}"
 		);
 	}
 
-	let first = mixed.manifold[0];
+	let first = seeded.versions[0];
 	let version = &accessor.route(first).await?;
 	let by_handle = accessor
 		.resolutions(accessor.user_was_joined(first, alice))
@@ -374,18 +374,18 @@ async fn point_reads_route_by_meta_row() -> Result {
 /// Taken for a miss, the failed read would show a state as lost.
 #[tokio::test]
 async fn route_resolves_a_version_or_misses() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 
-	for manifold in mixed.manifold {
-		let version = accessor.route(manifold).await?;
-		let named = services.manifold.resolve(manifold).await?;
+	for handle in seeded.versions {
+		let version = accessor.route(handle).await?;
+		let named = services.manifold.resolve(handle).await?;
 
-		assert_eq!(Some(version), named, "the version of {manifold}");
+		assert_eq!(Some(version), named, "the version of {handle}");
 	}
 
 	let unsaved = accessor.route(UNSAVED).await;
@@ -403,15 +403,15 @@ async fn route_resolves_a_version_or_misses() -> Result {
 
 #[tokio::test]
 async fn a_failed_route_fails_the_read() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let manifold = mixed.manifold[1];
+	let second = seeded.versions[1];
 	let create = StateEventType::RoomCreate;
-	let version = &accessor.route(manifold).await?;
+	let version = &accessor.route(second).await?;
 	let created = services
 		.short
 		.get_shorteventid(event_id!("$create"))
@@ -419,7 +419,7 @@ async fn a_failed_route_fails_the_read() -> Result {
 
 	services.manifold.meta_read.fail();
 
-	for handle in [UNSAVED, manifold] {
+	for handle in [UNSAVED, second] {
 		let read = accessor
 			.state_get_shortid(handle, &create, "")
 			.await;
@@ -458,7 +458,7 @@ async fn a_failed_route_fails_the_read() -> Result {
 
 #[tokio::test]
 async fn type_reads_route_by_meta_row() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
@@ -472,20 +472,20 @@ async fn type_reads_route_by_meta_row() -> Result {
 		"org.example.cell".into(),
 	];
 
-	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		let version = &accessor.route(manifold).await?;
+	for (index, handle) in seeded.versions.into_iter().enumerate() {
+		let version = &accessor.route(handle).await?;
 
 		for event_type in &event_types {
 			let expected = expected_type_reads(services, index, event_type).await?;
-			let by_handle = type_reads(accessor, manifold, event_type).await?;
+			let by_handle = type_reads(accessor, handle, event_type).await?;
 			let by_version = type_reads(accessor, version, event_type).await?;
 
-			assert_eq!(by_handle, expected, "{event_type} at {manifold}");
-			assert_eq!(by_version, expected, "{event_type} by the version of {manifold}");
+			assert_eq!(by_handle, expected, "{event_type} at {handle}");
+			assert_eq!(by_version, expected, "{event_type} by the version of {handle}");
 		}
 	}
 
-	let first = mixed.manifold[0];
+	let first = seeded.versions[0];
 	let version = &accessor.route(first).await?;
 	let by_handle = accessor.state_type_pdus(first, &member).count();
 	let by_version = accessor.state_type_pdus(version, &member).count();
@@ -507,25 +507,25 @@ async fn type_reads_route_by_meta_row() -> Result {
 
 #[tokio::test]
 async fn full_reads_route_by_meta_row() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 
-	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		let version = &accessor.route(manifold).await?;
+	for (index, handle) in seeded.versions.into_iter().enumerate() {
+		let version = &accessor.route(handle).await?;
 		let expected = expected_full_reads(services, index).await?;
-		let by_handle = full_reads(accessor, manifold).await?;
+		let by_handle = full_reads(accessor, handle).await?;
 		let by_version = full_reads(accessor, version).await?;
 
-		assert_eq!(by_handle, expected, "the state at {manifold}");
-		assert_eq!(by_version, expected, "the state by the version of {manifold}");
+		assert_eq!(by_handle, expected, "the state at {handle}");
+		assert_eq!(by_version, expected, "the state by the version of {handle}");
 	}
 
 	let retained = accessor
-		.state_full_event_ids_omitting_members(mixed.manifold[0], |_| true)
+		.state_full_event_ids_omitting_members(seeded.versions[0], |_| true)
 		.count();
 
 	assert_eq!(
@@ -539,16 +539,16 @@ async fn full_reads_route_by_meta_row() -> Result {
 
 #[tokio::test]
 async fn a_damaged_manifold_cell_is_its_own_error() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let [chain, _, side] = mixed.manifold;
+	let [chain, _, side] = seeded.versions;
 	let (topic, custom) = (StateEventType::RoomTopic, StateEventType::from("org.example.cell"));
-	let long: MainKey<'_> = (&mixed.room_id, "org.example.cell", "aa", Position(chain));
-	let retopic: SideKey<'_> = (&mixed.room_id, side, "m.room.topic", "", Position(side));
+	let long: MainKey<'_> = (&seeded.room_id, "org.example.cell", "aa", Position(chain));
+	let retopic: SideKey<'_> = (&seeded.room_id, side, "m.room.topic", "", Position(side));
 
 	services.db["roomcellposition_shorteventid"].insert(&serialize_key(long)?, [1_u8, 2, 3]);
 

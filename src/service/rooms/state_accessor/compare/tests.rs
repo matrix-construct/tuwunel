@@ -10,24 +10,24 @@ use tuwunel_matrix::{EventTypeExt, TypeStateKey, room::state::resolution::StateM
 
 use crate::{
 	rooms::state_accessor::Base,
-	test_utils::{missed, mixed_fixture, mixed_state, store_unplaced_state},
+	test_utils::{manifold_fixture, manifold_state, missed, store_unplaced_state},
 };
 
 type State = StateMap<OwnedEventId>;
 
 #[tokio::test]
 async fn deltas_route_by_meta_row() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let manifold = mixed.manifold;
+	let handles = seeded.versions;
 	let versions = [
-		accessor.route(manifold[0]).await?,
-		accessor.route(manifold[1]).await?,
-		accessor.route(manifold[2]).await?,
+		accessor.route(handles[0]).await?,
+		accessor.route(handles[1]).await?,
+		accessor.route(handles[2]).await?,
 	];
 
 	let pairs: [(usize, usize, &[&str]); 4] = [
@@ -38,7 +38,7 @@ async fn deltas_route_by_meta_row() -> Result {
 	];
 
 	for (from, to, changed) in pairs {
-		let cells: State = mixed_state(to)
+		let cells: State = manifold_state(to)
 			.filter(|(_, event_id)| changed.contains(&event_id.as_str()))
 			.collect();
 
@@ -52,24 +52,28 @@ async fn deltas_route_by_meta_row() -> Result {
 			.collect();
 
 		let resolved = (Base::from(&versions[from]), Base::from(&versions[to]));
-		let by_version: Vec<_> = accessor
+		let resolved_additions: Vec<_> = accessor
 			.state_added_keyed(resolved)
 			.collect_sorted()
 			.await;
 
 		let added: Vec<_> = accessor
-			.state_added_keyed((manifold[from], manifold[to]))
+			.state_added_keyed((handles[from], handles[to]))
 			.collect_sorted()
 			.await;
 
-		assert_eq!(by_version, expected, "state {to} beside state {from}, by their versions");
+		assert_eq!(
+			resolved_additions, expected,
+			"state {to} beside state {from}, by their versions"
+		);
+
 		assert_eq!(added, expected, "state {to} beside state {from}");
 	}
 
 	let unplaced = store_unplaced_state(services, room_id!("!unplaced:localhost")).await?;
 
 	// Asked directly, as a debug build panics on an error the best-effort read drops.
-	for (from, to) in [(unplaced, manifold[1]), (manifold[0], unplaced)] {
+	for (from, to) in [(unplaced, handles[1]), (handles[0], unplaced)] {
 		let added = accessor
 			.added_between(from.into(), to.into())
 			.await
@@ -79,11 +83,11 @@ async fn deltas_route_by_meta_row() -> Result {
 	}
 
 	let itself = accessor
-		.state_added_keyed((manifold[1], manifold[1]))
+		.state_added_keyed((handles[1], handles[1]))
 		.count();
 
 	let changes = accessor
-		.state_added_keyed((manifold[0], manifold[1]))
+		.state_added_keyed((handles[0], handles[1]))
 		.count();
 
 	let itself = accessor.resolutions(itself).await;
@@ -103,25 +107,25 @@ async fn deltas_route_by_meta_row() -> Result {
 /// version is an error, not a state that differs.
 #[tokio::test]
 async fn state_equals_routes_by_meta_row() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 
-	for of in 0..mixed.manifold.len() {
-		let state = mixed_state(of).collect();
+	for of in 0..seeded.versions.len() {
+		let state = manifold_state(of).collect();
 
-		for (at, manifold) in mixed.manifold.into_iter().enumerate() {
-			let equal = accessor.state_equals(manifold, &state).await?;
+		for (at, handle) in seeded.versions.into_iter().enumerate() {
+			let equal = accessor.state_equals(handle, &state).await?;
 
 			assert_eq!(equal, of == at, "the entries of state {of} beside state {at}");
 		}
 	}
 
 	let member = &StateEventType::RoomMember;
-	let second: State = mixed_state(1).collect();
+	let second: State = manifold_state(1).collect();
 	let with =
 		|user_id, event_id| with_entry(second.clone(), member.with_state_key(user_id), event_id);
 
@@ -136,7 +140,7 @@ async fn state_equals_routes_by_meta_row() -> Result {
 
 	for (difference, state) in &others {
 		let equal = accessor
-			.state_equals(mixed.manifold[1], state)
+			.state_equals(seeded.versions[1], state)
 			.await?;
 
 		assert!(!equal, "{difference} is no difference");

@@ -23,7 +23,7 @@ use crate::{
 		state_accessor::Service,
 	},
 	test_utils::{
-		fixture, missed, missed_once, mixed_cells, mixed_fixture, mixed_state, owned_id,
+		fixture, manifold_cells, manifold_fixture, manifold_state, missed, missed_once, owned_id,
 		pdu_json, refused, store_unplaced_state, with_state_key, without_admin_room,
 	},
 };
@@ -39,7 +39,7 @@ struct Reads {
 
 #[tokio::test]
 async fn point_reads_route_by_meta_row() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
@@ -59,30 +59,26 @@ async fn point_reads_route_by_meta_row() -> Result {
 			.optional()
 	};
 
-	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		for (event_type, state_key, held) in mixed_cells() {
-			let answer = read(&manifold.into(), &event_type, state_key).await?;
+	for (index, handle) in seeded.versions.into_iter().enumerate() {
+		for (event_type, state_key, held) in manifold_cells() {
+			let answer = read(&handle.into(), &event_type, state_key).await?;
 
-			assert_eq!(
-				answer.as_deref(),
-				held[index],
-				"{event_type} {state_key:?} at {manifold}"
-			);
+			assert_eq!(answer.as_deref(), held[index], "{event_type} {state_key:?} at {handle}");
 		}
 	}
 
 	let short = &services.short;
-	let departed = short.get_shorteventid(&mixed.departure).await?;
-	let sent = short.get_shorteventid(&mixed.message).await?;
+	let departed = short.get_shorteventid(&seeded.departure).await?;
+	let sent = short.get_shorteventid(&seeded.message).await?;
 	let departure = services
 		.timeline
-		.get_pdu(&mixed.departure)
+		.get_pdu(&seeded.departure)
 		.await?;
 
-	let message = services.timeline.get_pdu(&mixed.message).await?;
+	let message = services.timeline.get_pdu(&seeded.message).await?;
 	let read_checked = async |view: &StateView| -> Result<_> {
 		accessor
-			.check_view_room(view, &mixed.room_id)
+			.check_view_room(view, &seeded.room_id)
 			.await?;
 
 		let membership = read(view, &member, bob.as_str()).await?;
@@ -91,14 +87,14 @@ async fn point_reads_route_by_meta_row() -> Result {
 		Ok((membership, topic))
 	};
 
-	let base = mixed.record_first(services, [departed, sent]);
+	let base = seeded.record_first(services, [departed, sent]);
 	let (built, view) = accessor
 		.resolutions(accessor.state_after_event(&departure))
 		.await;
 
 	let view = view?;
 	let (resolved, answers) = accessor.resolutions(read_checked(&view)).await;
-	let expected = (Some(mixed.departure.clone()), Some(topic_a.to_owned()));
+	let expected = (Some(seeded.departure.clone()), Some(topic_a.to_owned()));
 	let plain = accessor.state_after_event(&message).await?;
 	let (plain_resolved, plain_topic) = accessor
 		.resolutions(read(&plain, &topic, ""))
@@ -124,29 +120,29 @@ async fn point_reads_route_by_meta_row() -> Result {
 
 #[tokio::test]
 async fn full_reads_route_by_meta_row() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 
-	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		let answer = reads(accessor, &manifold.into()).await?;
+	for (index, handle) in seeded.versions.into_iter().enumerate() {
+		let answer = reads(accessor, &handle.into()).await?;
 
-		assert_eq!(answer, expected_reads(mixed_state(index)), "the state at {manifold}");
+		assert_eq!(answer, expected_reads(manifold_state(index)), "the state at {handle}");
 	}
 
-	let dave = store_dave(services, &mixed.room_id)?;
-	let first = mixed.manifold[0];
+	let dave = store_dave(services, &seeded.room_id)?;
+	let first = seeded.versions[0];
 	let cells = [
-		("@bob:localhost", &*mixed.departure, 7),
+		("@bob:localhost", &*seeded.departure, 7),
 		("@dave:localhost", dave.event_id(), 8),
 	];
 
 	for (state_key, event_id, count) in cells {
 		let cell = (StateEventType::RoomMember.with_state_key(state_key), event_id.to_owned());
-		let others = mixed_state(0).filter(|(key, _)| *key != cell.0);
+		let others = manifold_state(0).filter(|(key, _)| *key != cell.0);
 		let expected = expected_reads(others.chain([cell.clone()]));
 		let answer = overlaid_reads(services, event_id, first).await?;
 
@@ -188,7 +184,7 @@ where
 	}
 }
 
-/// Stores Dave's join as an event outside the mixed-route room's states.
+/// Stores Dave's join as an event outside the manifold room's states.
 ///
 /// None of the states holds his cell, so a view of it adds one.
 fn store_dave(services: &Services, room_id: &RoomId) -> Result<PduEvent> {
@@ -260,14 +256,14 @@ async fn strict_ids(accessor: &Service, view: StateView) -> Vec<Result<OwnedEven
 
 #[tokio::test]
 async fn a_strict_view_read_fails_whole_on_a_damaged_last_cell() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let handle = mixed.manifold[0];
-	let last: MainKey<'_> = (&mixed.room_id, "org.example.cell", "a", Position(handle));
+	let handle = seeded.versions[0];
+	let last: MainKey<'_> = (&seeded.room_id, "org.example.cell", "a", Position(handle));
 
 	services.db["roomcellposition_shorteventid"].insert(&serialize_key(last)?, [1_u8, 2, 3]);
 
@@ -283,14 +279,14 @@ async fn a_strict_view_read_fails_whole_on_a_damaged_last_cell() -> Result {
 
 #[tokio::test]
 async fn a_routed_view_reads_on_its_route() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 	let (create, member) = (StateEventType::RoomCreate, StateEventType::RoomMember);
-	let bare = StateView::from(mixed.manifold[0]);
+	let bare = StateView::from(seeded.versions[0]);
 	let (resolved, view) = accessor
 		.resolutions(accessor.route_view(bare.clone()))
 		.await;
@@ -321,16 +317,16 @@ async fn a_routed_view_reads_on_its_route() -> Result {
 
 	let departure = services
 		.timeline
-		.get_pdu(&mixed.departure)
+		.get_pdu(&seeded.departure)
 		.await?;
 
-	let departed = StateView::state_after_event_unresolved(mixed.manifold[0], &departure);
+	let departed = StateView::state_after_event_unresolved(seeded.versions[0], &departure);
 	let departed = accessor.route_view(departed).await;
 	let bob = accessor
 		.view_get(&departed, &member, "@bob:localhost")
 		.await?;
 
-	assert_eq!(bob.event_id(), mixed.departure, "routing a view keeps its cell");
+	assert_eq!(bob.event_id(), seeded.departure, "routing a view keeps its cell");
 
 	services.manifold.meta_read.fail();
 
@@ -349,19 +345,19 @@ async fn a_routed_view_reads_on_its_route() -> Result {
 /// lacks, is one more entry.
 #[tokio::test]
 async fn a_views_cell_sets_its_key() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let base = mixed.manifold[0];
+	let base = seeded.versions[0];
 	let member = &StateEventType::RoomMember;
 	let bob = (member.with_state_key("@bob:localhost"), event_id!("$bob").to_owned());
-	let departed = (bob.0.clone(), mixed.departure.clone());
+	let departed = (bob.0.clone(), seeded.departure.clone());
 	let departure = services
 		.timeline
-		.get_pdu(&mixed.departure)
+		.get_pdu(&seeded.departure)
 		.await?;
 
 	let held = accessor.state_full_keyed_complete(base).await?;
@@ -378,12 +374,12 @@ async fn a_views_cell_sets_its_key() -> Result {
 	let after = view.clone().apply_to_state(state.clone());
 	let listed = view.apply_to_state(held.clone());
 
-	assert_eq!(after.get(&bob.0), Some(&mixed.departure), "the map's holder is not replaced");
+	assert_eq!(after.get(&bob.0), Some(&seeded.departure), "the map's holder is not replaced");
 	assert_eq!(others(&after), others(&state), "the map's other cells changed");
 	assert_eq!(listed.last(), Some(&departed), "the list's last entry is not the cell");
 	assert!(listed.starts_with(&held), "the list lost an entry of its base: {listed:?}");
 
-	let dave = store_dave(services, &mixed.room_id)?;
+	let dave = store_dave(services, &seeded.room_id)?;
 	let dave_join = dave.event_id();
 	let shorteventid = services
 		.short

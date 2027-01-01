@@ -24,7 +24,7 @@ use tuwunel_matrix::{Event, Pdu, room::state::resolution::StateMap};
 
 use super::Service;
 use crate::test_utils::{
-	fixture, mixed_fixture, mixed_route, mixed_state, owned_id, set_membership,
+	fixture, manifold_fixture, manifold_room, manifold_state, owned_id, set_membership,
 };
 
 /// Pairs a read's name with its answer.
@@ -56,12 +56,12 @@ struct ServerReads {
 /// The room's pointer names the second of its states.
 #[tokio::test]
 async fn current_state_reads_route_by_the_pointer() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
-	let answers = current_reads(&services.state_accessor, &mixed.room_id).await;
+	let answers = current_reads(&services.state_accessor, &seeded.room_id).await;
 
 	assert_eq!(answers, expected_current_reads(), "the reads of the room's second state");
 
@@ -82,24 +82,24 @@ async fn event_reads_route_by_the_event_state() -> Result {
 
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
-	let mixed = mixed_route(services).await?;
+	let seeded = manifold_room(services).await?;
 	let (alice, bob) = (user_id!("@alice:localhost"), user_id!("@bob:localhost"));
 
 	for user_id in [alice, bob] {
-		set_membership(services, &mixed.room_id, user_id, MembershipState::Join).await?;
+		set_membership(services, &seeded.room_id, user_id, MembershipState::Join).await?;
 	}
 
 	services.users.set_erased(alice);
 
-	let message = services.timeline.get_pdu(&mixed.message).await?;
+	let message = services.timeline.get_pdu(&seeded.message).await?;
 	let sent = services
 		.short
-		.get_shorteventid(&mixed.message)
+		.get_shorteventid(&seeded.message)
 		.await?;
 
 	let servers = [(server_name!("localhost"), true), (server_name!("remote.example"), false)];
 
-	for (index, base) in mixed.manifold.into_iter().enumerate() {
+	for (index, base) in seeded.versions.into_iter().enumerate() {
 		services.state.put_event_state((sent, base));
 
 		// Bob has left in the second state alone.
@@ -131,7 +131,7 @@ async fn event_reads_route_by_the_event_state() -> Result {
 
 #[tokio::test]
 async fn power_levels_resolve_the_pointer_once() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
@@ -139,7 +139,7 @@ async fn power_levels_resolve_the_pointer_once() -> Result {
 	let accessor = &services.state_accessor;
 
 	let (resolved, levels) = accessor
-		.resolutions(accessor.get_power_levels(&mixed.room_id))
+		.resolutions(accessor.get_power_levels(&seeded.room_id))
 		.await;
 
 	let levels = levels?;
@@ -154,7 +154,7 @@ async fn power_levels_resolve_the_pointer_once() -> Result {
 
 #[tokio::test]
 async fn read_power_levels_resolves_the_pointer_once() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
@@ -162,7 +162,7 @@ async fn read_power_levels_resolves_the_pointer_once() -> Result {
 	let accessor = &services.state_accessor;
 
 	let (resolved, levels) = accessor
-		.resolutions(accessor.read_power_levels(&mixed.room_id))
+		.resolutions(accessor.read_power_levels(&seeded.room_id))
 		.await;
 
 	let (levels, read) = levels?;
@@ -265,7 +265,7 @@ async fn current_reads(accessor: &Service, room_id: &RoomId) -> Vec<Answer> {
 /// The room has no canonical alias, join rules, avatar, guest access, encryption
 /// or power levels, so their reads are absent or give the default.
 fn expected_current_reads() -> Vec<Answer> {
-	let state: StateMap<_> = mixed_state(1).collect();
+	let state: StateMap<_> = manifold_state(1).collect();
 	let create = event_id!("$create");
 	let members = [("@alice:localhost", "$alice"), ("@bob:localhost", "$bob_leave")];
 	let event_ids: Vec<_> = state.values().sorted_unstable().collect();
@@ -285,7 +285,7 @@ fn expected_current_reads() -> Vec<Answer> {
 		("room_state_keys_with_ids", shown(Ok(members))),
 		("room_state_keys", shown(Ok(members.map(at!(0))))),
 		("get_create", shown(Ok(create))),
-		("get_name", shown(Ok("Mixed"))),
+		("get_name", shown(Ok("Versions"))),
 		("get_avatar", absent()),
 		("get_member", shown(Ok(alice))),
 		("is_world_readable", shown(Ok(false))),

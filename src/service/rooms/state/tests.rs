@@ -39,9 +39,9 @@ use crate::{
 	Service, Services,
 	rooms::state_compressor::{CompressedState, CompressedStateEvent},
 	test_utils::{
-		Warnings, WatchedRow, compress_state, fixture, json_events, mixed_fixture, mixed_state,
-		one_write, pdu_json, save_event_state, save_room_state, set_room_state, store_outlier,
-		with_state_key,
+		Warnings, WatchedRow, compress_state, fixture, json_events, manifold_fixture,
+		manifold_state, one_write, pdu_json, save_event_state, save_room_state, set_room_state,
+		store_outlier, with_state_key,
 	},
 };
 
@@ -453,7 +453,7 @@ async fn unmap(services: &Services, event_id: &EventId) -> Result {
 
 #[tokio::test]
 async fn summary_resolves_its_snapshot_once() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
@@ -470,7 +470,7 @@ async fn summary_resolves_its_snapshot_once() -> Result {
 
 	let (resolved, summary) = services
 		.state_accessor
-		.resolutions(summarized(mixed.manifold[1]))
+		.resolutions(summarized(seeded.versions[1]))
 		.await;
 
 	let served: Vec<Value> = summary
@@ -485,7 +485,7 @@ async fn summary_resolves_its_snapshot_once() -> Result {
 
 	let expected = [
 		json!(["m.room.create", { "room_version": "11" }]),
-		json!(["m.room.name", { "name": "Mixed" }]),
+		json!(["m.room.name", { "name": "Versions" }]),
 		json!(["m.room.topic", { "topic": "b" }]),
 		json!(["m.room.member", { "membership": "invite" }]),
 	];
@@ -498,7 +498,7 @@ async fn summary_resolves_its_snapshot_once() -> Result {
 
 #[tokio::test]
 async fn auth_events_resolve_the_pointer_once() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
@@ -509,7 +509,7 @@ async fn auth_events_resolve_the_pointer_once() -> Result {
 		services
 			.state
 			.get_auth_events(
-				&mixed.room_id,
+				&seeded.room_id,
 				&TimelineEventType::RoomMember,
 				user_id!("@alice:localhost"),
 				Some("@bob:localhost"),
@@ -521,7 +521,7 @@ async fn auth_events_resolve_the_pointer_once() -> Result {
 	};
 
 	let (resolved, events) = services.state_accessor.resolutions(read()).await;
-	let expected = mixed_state(1)
+	let expected = manifold_state(1)
 		.filter(|((kind, _), _)| {
 			matches!(kind, StateEventType::RoomCreate | StateEventType::RoomMember)
 		})

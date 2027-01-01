@@ -1,4 +1,4 @@
-//! What each group of reads answers, from the cells the mixed-route room lists.
+//! What each group of reads answers, from the cells the manifold room lists.
 //!
 //! No state is read here, so an accessor that answers wrongly differs from it. A
 //! type or a whole state is named by the index of the room's version.
@@ -11,7 +11,7 @@ use tuwunel_core::{Result, at, itertools::Itertools, ref_at};
 use tuwunel_matrix::{Event, room::state::resolution::StateMap};
 
 use super::{CellReads, FullReads, MemberReads, TypeReads};
-use crate::{Services, test_utils::mixed_state};
+use crate::{Services, test_utils::manifold_state};
 
 pub(super) async fn cell_reads(services: &Services, held: Option<&EventId>) -> Result<CellReads> {
 	let Some(event_id) = held else {
@@ -55,7 +55,7 @@ pub(super) async fn type_reads(
 	index: usize,
 	event_type: &StateEventType,
 ) -> Result<TypeReads> {
-	let state: StateMap<_> = mixed_state(index)
+	let state: StateMap<_> = manifold_state(index)
 		.filter(|((kind, _), _)| kind == event_type)
 		.collect();
 
@@ -93,7 +93,7 @@ fn sorted_event_ids(state: &StateMap<OwnedEventId>) -> Vec<OwnedEventId> {
 }
 
 pub(super) async fn full_reads(services: &Services, index: usize) -> Result<FullReads> {
-	let state: StateMap<_> = mixed_state(index).collect();
+	let state: StateMap<_> = manifold_state(index).collect();
 	let cells = services
 		.short
 		.get_or_create_short_state(&state)

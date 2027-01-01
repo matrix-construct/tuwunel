@@ -29,11 +29,11 @@ use crate::{
 /// A room and the handles of its states.
 ///
 /// Its pointer names the second of them.
-pub(crate) struct Mixed {
+pub(crate) struct Room {
 	pub(crate) room_id: OwnedRoomId,
 
 	/// The states: two on the chain, then a side version over the first.
-	pub(crate) manifold: [ShortStateHash; 3],
+	pub(crate) versions: [ShortStateHash; 3],
 
 	/// A stored message whose event row names the first state.
 	pub(crate) message: OwnedEventId,
@@ -45,7 +45,7 @@ pub(crate) struct Mixed {
 /// A cell of the room by its type and state key, with the event each state holds
 /// there.
 ///
-/// The events follow the order of [`Mixed::manifold`], `None` where that state
+/// The events follow the order of [`Room::versions`], `None` where that state
 /// lacks the cell.
 type Cell = (StateEventType, &'static str, [Option<&'static EventId>; 3]);
 
@@ -61,27 +61,27 @@ const VISIBILITY: &str = "m.room.history_visibility";
 // Its shorter key comes last in a version, where `Ord` puts it first.
 const CUSTOM: &str = "org.example.cell";
 
-/// Builds a fixture that holds the mixed-route room.
+/// Builds a fixture that holds the manifold room.
 ///
 /// `None` where `fixture` answers it, in a test's parent process.
-pub(crate) async fn mixed_fixture() -> Result<Option<(Fixture, Mixed)>> {
+pub(crate) async fn manifold_fixture() -> Result<Option<(Fixture, Room)>> {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(None);
 	};
 
-	let mixed = mixed_route(&fixture.services).await?;
+	let seeded = manifold_room(&fixture.services).await?;
 
-	Ok(Some((fixture, mixed)))
+	Ok(Some((fixture, seeded)))
 }
 
-/// Builds the room `!mixed:localhost`.
+/// Builds the room `!seeded:localhost`.
 ///
 /// The second state follows the first on the chain: it changes the topic and
 /// Bob's membership, adds a name and removes a cell. The third branches from the
 /// first, with a visibility and a topic of its own, Carol's join and another
 /// cell removed.
-pub(crate) async fn mixed_route(services: &Services) -> Result<Mixed> {
-	let room_id = room_id!("!mixed:localhost");
+pub(crate) async fn manifold_room(services: &Services) -> Result<Room> {
+	let room_id = room_id!("!seeded:localhost");
 	let (message, departure) = (event_id!("$message"), event_id!("$bob_leave"));
 
 	services
@@ -107,7 +107,9 @@ pub(crate) async fn mixed_route(services: &Services) -> Result<Mixed> {
 	let long = put(event_id!("$long"), (CUSTOM, "aa"), json!({})).await?;
 	let topic_b = put(event_id!("$topic_b"), (TOPIC, ""), topic("b")).await?;
 	let bob_leave = put(departure, (MEMBER, "@bob:localhost"), member("leave")).await?;
-	let name = put(event_id!("$name"), ("m.room.name", ""), json!({ "name": "Mixed" })).await?;
+	let name =
+		put(event_id!("$name"), ("m.room.name", ""), json!({ "name": "Versions" })).await?;
+
 	let carol = put(event_id!("$carol"), (MEMBER, "@carol:localhost"), member("join")).await?;
 	let invited = json!({ "history_visibility": "invited" });
 	let visibility_c = put(event_id!("$visibility_c"), (VISIBILITY, ""), invited).await?;
@@ -124,15 +126,15 @@ pub(crate) async fn mixed_route(services: &Services) -> Result<Mixed> {
 	store_message(services, room_id, message, POSITIONS[0]).await?;
 	set_room_state(services, room_id, POSITIONS[1]).await;
 
-	Ok(Mixed {
+	Ok(Room {
 		room_id: room_id.to_owned(),
-		manifold: POSITIONS,
+		versions: POSITIONS,
 		message: message.to_owned(),
 		departure: departure.to_owned(),
 	})
 }
 
-impl Mixed {
+impl Room {
 	/// Records the room's first version as the state before each event.
 	///
 	/// Returns the version's handle.
@@ -141,7 +143,7 @@ impl Mixed {
 		services: &Services,
 		events: [ShortEventId; 2],
 	) -> ShortStateHash {
-		let first = self.manifold[0];
+		let first = self.versions[0];
 
 		for shorteventid in events {
 			services
@@ -155,10 +157,10 @@ impl Mixed {
 
 /// Lists the cells one of the room's states holds.
 ///
-/// The index is the state's in [`Mixed::manifold`]. A cell the state lacks is
-/// left out, and the rest come in the order of [`mixed_cells`].
-pub(crate) fn mixed_state(index: usize) -> impl Iterator<Item = (TypeStateKey, OwnedEventId)> {
-	mixed_cells()
+/// The index is the state's in [`Room::versions`]. A cell the state lacks is
+/// left out, and the rest come in the order of [`manifold_cells`].
+pub(crate) fn manifold_state(index: usize) -> impl Iterator<Item = (TypeStateKey, OwnedEventId)> {
+	manifold_cells()
 		.into_iter()
 		.filter_map(move |(kind, state_key, held)| {
 			let event_id = held[index]?.to_owned();
@@ -171,7 +173,7 @@ pub(crate) fn mixed_state(index: usize) -> impl Iterator<Item = (TypeStateKey, O
 ///
 /// The list is written out apart from the edits that store the states, so a read
 /// is not compared with what it read.
-pub(crate) fn mixed_cells() -> [Cell; 10] {
+pub(crate) fn manifold_cells() -> [Cell; 10] {
 	let [create, alice] = [event_id!("$create"), event_id!("$alice")].map(Some);
 	let [bob, bob_leave] = [event_id!("$bob"), event_id!("$bob_leave")].map(Some);
 	let [joined, invited] = [event_id!("$visibility"), event_id!("$visibility_c")].map(Some);

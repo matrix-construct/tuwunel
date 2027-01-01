@@ -3,7 +3,7 @@ use ruma::{OwnedEventId, user_id};
 use tuwunel_core::Result;
 use tuwunel_matrix::room::state::resolution::StateMap;
 
-use super::{Mixed, Stored, mixed_fixture, mixed_state};
+use super::{Room, Stored, manifold_fixture, manifold_state};
 use crate::rooms::manifold::{At, tests::version_of};
 
 /// The room's versions hold the cells listed for them.
@@ -12,20 +12,20 @@ use crate::rooms::manifold::{At, tests::version_of};
 /// list.
 #[tokio::test]
 async fn versions_hold_the_listed_cells() -> Result {
-	let Some((fixture, mixed)) = mixed_fixture().await? else {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
 		return Ok(());
 	};
 
 	let services = &fixture.services;
-	let Mixed { room_id, manifold, message, departure } = mixed;
-	let [first, second, third] = manifold;
+	let Room { room_id, versions, message, departure } = seeded;
+	let [first, second, third] = versions;
 	let places = [At::Chain(first), At::Chain(second), At::Side {
 		group: third,
 		position: third,
 		anchor: first,
 	}];
 
-	for (index, (handle, at)) in manifold.into_iter().zip(places).enumerate() {
+	for (index, (handle, at)) in versions.into_iter().zip(places).enumerate() {
 		let version = version_of(&services.manifold, handle).await?;
 		let cells: Vec<_> = services
 			.manifold
@@ -34,7 +34,7 @@ async fn versions_hold_the_listed_cells() -> Result {
 			.await?;
 
 		let cells = in_order(cells);
-		let listed: StateMap<OwnedEventId> = mixed_state(index).collect();
+		let listed: StateMap<OwnedEventId> = manifold_state(index).collect();
 		let expected = services
 			.short
 			.get_or_create_short_state(&listed)

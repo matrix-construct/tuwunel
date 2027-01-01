@@ -6,7 +6,7 @@ mod exchange;
 mod faults;
 mod federation;
 mod held;
-mod mixed_route;
+mod manifold_room;
 mod pusher;
 mod reopen;
 mod room_state;
@@ -95,7 +95,7 @@ pub(crate) use self::{
 		public_room_created, receive, timeline_room, timeline_room_of, v12_create,
 	},
 	held::{Moves, Oldest, held_through_write},
-	mixed_route::{mixed_cells, mixed_fixture, mixed_route, mixed_state},
+	manifold_room::{manifold_cells, manifold_fixture, manifold_room, manifold_state},
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
 	room_state::{
