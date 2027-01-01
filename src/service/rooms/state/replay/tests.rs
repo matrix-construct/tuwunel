@@ -574,15 +574,10 @@ async fn an_unreadable_non_member_event_is_skipped() -> Result {
 	};
 
 	let services = &fixture.services;
-	let topic_id = event_id!("$topic:localhost");
-	let content = json!({ "topic": "unread" });
-	let topic = pdu_json(topic_id, room(), alice(), "m.room.topic", &content);
-	let topic = with_state_key(topic, "");
-	let kind = StateEventType::RoomTopic;
 	let joined = member(services, room(), alice(), "join").await?;
-	let unread = store_cell(services, kind, "", topic_id, topic).await?;
+	let unread = topic(services).await?;
 
-	services.db["eventid_outlierpdu"].insert(topic_id.as_bytes(), b"{");
+	services.db["eventid_outlierpdu"].insert(unread.1.as_bytes(), b"{");
 
 	let state = [joined, unread].into();
 

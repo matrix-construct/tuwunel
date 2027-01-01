@@ -35,11 +35,10 @@ use crate::{
 	Services,
 	rooms::{
 		short::ShortRoomId,
-		state_compressor::CompressedStateEvent,
 		threads::thread_root,
 		timeline::{EventMutexGuard, RoomMutexGuard},
 	},
-	test_utils::{fixture, poll_once, save_event_state},
+	test_utils::{fixture, poll_once, save_event_state, store_state_event},
 };
 
 mod references;
@@ -863,15 +862,17 @@ impl<'a> Room<'a> {
 	async fn create(services: &'a Services, room: &'static RoomId) -> Result<Self> {
 		let name = room.strip_sigil().replace(':', "-");
 		let create = &id(&format!("create-{name}"));
-		let content = json!({ "creator": sender(), "room_version": "10" });
-		let create_state = put_state(services, room, create, StateEventType::RoomCreate, content);
 		let visibility = &id(&format!("visibility-{name}"));
-		let content = json!({ "history_visibility": "world_readable" });
-		let kind = StateEventType::RoomHistoryVisibility;
-		let visibility_state = put_state(services, room, visibility, kind, content);
-		let room_state = [create_state.await, visibility_state.await].into();
+		let put = async |event_id, kind, content| {
+			store_state_event(services, room, event_id, sender(), (&kind, ""), &content).await
+		};
 
-		save_event_state(services, create, room, Arc::new(room_state)).await?;
+		let content = json!({ "creator": sender(), "room_version": "10" });
+		let created = put(create, StateEventType::RoomCreate, content).await?;
+		let content = json!({ "history_visibility": "world_readable" });
+		let visible = put(visibility, StateEventType::RoomHistoryVisibility, content).await?;
+
+		save_event_state(services, create, room, Arc::new([created, visible].into())).await?;
 
 		let shortroomid = services
 			.short
@@ -1014,34 +1015,6 @@ impl Wake for CountAtReplyWrite {
 		*count.lock().expect("locked") =
 			root["unsigned"]["m.relations"]["m.thread"]["count"].clone();
 	}
-}
-
-/// Store a state event as an outlier and return its room-state entry.
-///
-/// The event's state key is empty, which every state event here uses.
-async fn put_state(
-	services: &Services,
-	room: &RoomId,
-	event_id: &EventId,
-	kind: StateEventType,
-	content: Value,
-) -> CompressedStateEvent {
-	let mut pdu = event(room, event_id, &kind.to_string(), content);
-
-	pdu["state_key"] = json!("");
-	services.db["eventid_outlierpdu"].raw_put(event_id, Json(pdu));
-
-	let key = services
-		.short
-		.get_or_create_shortstatekey(&kind, "")
-		.await
-		.expect("short state key");
-
-	services
-		.state_compressor
-		.compress_state_event(key, event_id)
-		.await
-		.expect("short event ID")
 }
 
 fn id(name: &str) -> OwnedEventId {

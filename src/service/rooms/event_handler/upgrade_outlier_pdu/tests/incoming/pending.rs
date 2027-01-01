@@ -24,7 +24,7 @@ use crate::{
 	rooms::timeline::Backfilled,
 	test_utils::{
 		alice, fixture, pdu_json, readable, receive, remote_key, remote_signed, save_room_state,
-		signed, store_outlier, timeline_room, with_field, with_state_key,
+		signed, store_signed, timeline_room, with_field, with_state_key,
 	},
 };
 
@@ -264,7 +264,7 @@ async fn a_redaction_reaches_state_held_outside_the_timeline() -> Result {
 
 	let kind = StateEventType::RoomMember;
 	let user = carol().as_str();
-	let entry = store_outlier(services, &kind, user, &joined_id, held(&joined)).await?;
+	let entry = store_signed(services, &kind, user, &joined_id, joined.1.clone()).await?;
 
 	// Saved in a room of its own, which leaves this room's pointer alone.
 	let elsewhere = room_id!("!held:remote.example");

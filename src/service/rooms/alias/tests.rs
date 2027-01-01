@@ -42,7 +42,7 @@ use crate::{
 	resolver::{cache::CachedDest, fed::FedDest},
 	test_utils::{
 		Warnings, appservice_registration, as_token_accepted, asked, fixture, loaded_fixture,
-		membership_update, namespace, pdu_json, save_room_state, store_outlier, with_state_key,
+		membership_update, namespace, save_room_state, store_state_event,
 	},
 };
 
@@ -914,9 +914,8 @@ where
 		.stream()
 		.wide_then(async |(kind, content)| -> Result<_> {
 			let id: OwnedEventId = format!("${}", random_string(16)).try_into()?;
-			let event = pdu_json(&id, room, sender, &kind, &content);
 
-			store_outlier(services, &kind, "", &id, with_state_key(event, "")).await
+			store_state_event(services, room, &id, sender, (&kind, ""), &content).await
 		})
 		.try_collect()
 		.await?;

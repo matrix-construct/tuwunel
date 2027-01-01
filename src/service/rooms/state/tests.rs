@@ -36,7 +36,7 @@ use crate::{
 	test_utils::{
 		Warnings, WatchedRow, compress_state, fixture, json_events, manifold_fixture,
 		manifold_state, one_write, pdu_json, save_event_state, save_room_state, set_room_state,
-		store_outlier, with_state_key,
+		store_outlier, store_state_event, with_state_key,
 	},
 };
 
@@ -583,9 +583,7 @@ async fn store(
 	event_id: &EventId,
 	content: &Value,
 ) -> Result<CompressedStateEvent> {
-	let pdu = event(event_type, event_id, "", content);
-
-	store_outlier(services, event_type, "", event_id, pdu).await
+	store_state_event(services, room(), event_id, sender(), (event_type, ""), content).await
 }
 
 fn event(

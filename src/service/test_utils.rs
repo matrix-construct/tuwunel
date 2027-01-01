@@ -726,6 +726,22 @@ pub(crate) fn json_events(state: &[Raw<AnyStrippedStateEvent>]) -> Result<Vec<Js
 		.collect()
 }
 
+/// Stores a signed event as an outlier under its ID, and compresses its state entry.
+///
+/// The ID goes into the stored JSON, where an auth-event read expects it and a
+/// signed event of a recent room version has none.
+pub(crate) async fn store_signed(
+	services: &Services,
+	event_type: &StateEventType,
+	state_key: &str,
+	event_id: &EventId,
+	event: JsonValue,
+) -> Result<CompressedStateEvent> {
+	let event = with_field(event, "event_id", json!(event_id));
+
+	store_outlier(services, event_type, state_key, event_id, event).await
+}
+
 /// Stores a JSON event as an outlier and compresses its state entry.
 ///
 /// The event need not parse as a PDU, as with the stripped state a knock

@@ -19,11 +19,10 @@ use super::{
 };
 use crate::{
 	Services,
-	rooms::state_compressor::CompressedStateEvent,
 	test_utils::{
 		StateEvent, creator_join, fixture, other_create, pdu_json, receive, remote_create,
 		remote_key, remote_signed, room, save_room_state, signed_state, state_event,
-		store_outlier, timeline_room, with_field, with_state_key,
+		store_outlier, store_signed, timeline_room, with_field, with_state_key,
 	},
 };
 
@@ -288,7 +287,7 @@ async fn known_after_holding(
 	event: &Value,
 ) -> Result<Option<OwnedEventId>> {
 	let create =
-		store(services, &StateEventType::RoomCreate, "", event_id, event.clone()).await?;
+		store_signed(services, &StateEventType::RoomCreate, "", event_id, event.clone()).await?;
 
 	save_room_state(services, room_id, Arc::new([create].into())).await?;
 
@@ -367,7 +366,7 @@ async fn an_outlier_must_name_the_known_create() -> Result {
 	assert_forbidden(&another);
 	assert!(!services.timeline.pdu_exists(&other_id).await, "another create is not stored");
 
-	store(services, &StateEventType::RoomCreate, "", &other_id, other).await?;
+	store_signed(services, &StateEventType::RoomCreate, "", &other_id, other).await?;
 
 	assert_forbidden(&receive(services, local, room_id, misnamed.clone()).await);
 
@@ -399,7 +398,8 @@ async fn a_create_naming_another_id_fails_admission() -> Result {
 	let create = store_outlier(services, &StateEventType::RoomCreate, "", &create_id, misfiled);
 	let create = create.await?;
 	let join =
-		store(services, &StateEventType::RoomMember, "@bob:localhost", &join_id, join).await?;
+		store_signed(services, &StateEventType::RoomMember, "@bob:localhost", &join_id, join)
+			.await?;
 
 	save_room_state(services, room_id, Arc::new([create, join].into())).await?;
 
@@ -446,12 +446,12 @@ async fn an_outlier_failing_provenance_is_not_promoted() -> Result {
 	let forged = creator_join(room_id, "@bob:localhost", &create_id);
 	let (forged_id, forged) = remote_signed(remote, &key, &RoomVersionId::V11, forged)?;
 
-	store(services, &StateEventType::RoomCreate, "", &other_id, other).await?;
-	store(services, &StateEventType::RoomName, "", &name_id, name.clone()).await?;
+	store_signed(services, &StateEventType::RoomCreate, "", &other_id, other).await?;
+	store_signed(services, &StateEventType::RoomName, "", &name_id, name.clone()).await?;
 
 	let member = StateEventType::RoomMember;
 
-	store(services, &member, "@bob:localhost", &forged_id, forged.clone()).await?;
+	store_signed(services, &member, "@bob:localhost", &forged_id, forged.clone()).await?;
 
 	for (event_id, event) in [(name_id, name), (forged_id, forged)] {
 		assert_forbidden(&promote(services, room_id, &create_id, &event_id, event).await);
@@ -550,29 +550,16 @@ async fn a_forged_creator_join_is_refused_only_for_a_local_creator() -> Result {
 /// The create event's ID comes first and the join's second.
 async fn existing_room(services: &Services, room_id: &RoomId) -> Result<[OwnedEventId; 2]> {
 	let [(create_id, create), (join_id, join)] = room(services, room_id)?;
-	let create = store(services, &StateEventType::RoomCreate, "", &create_id, create).await?;
+	let create =
+		store_signed(services, &StateEventType::RoomCreate, "", &create_id, create).await?;
+
 	let join =
-		store(services, &StateEventType::RoomMember, "@bob:localhost", &join_id, join).await?;
+		store_signed(services, &StateEventType::RoomMember, "@bob:localhost", &join_id, join)
+			.await?;
 
 	save_room_state(services, room_id, Arc::new([create, join].into())).await?;
 
 	Ok([create_id, join_id])
-}
-
-/// Stores an event as an outlier with its event ID, and compresses its state
-/// entry.
-///
-/// Auth-event reads expect the ID in the stored JSON.
-async fn store(
-	services: &Services,
-	kind: &StateEventType,
-	state_key: &str,
-	event_id: &OwnedEventId,
-	event: Value,
-) -> Result<CompressedStateEvent> {
-	let event = with_field(event, "event_id", json!(event_id));
-
-	store_outlier(services, kind, state_key, event_id, event).await
 }
 
 /// Admits an event as an outlier of a v11 room against the room's create event.
@@ -688,8 +675,8 @@ async fn a_stored_outlier_over_the_limit_is_not_reused() -> Result {
 	let (fit_id, fit) = sized_state(services, room, &ids, 65_536)?;
 	let (big_id, big) = sized_state(services, room, &ids, 65_537)?;
 
-	store(services, &StateEventType::RoomName, "", &fit_id, fit).await?;
-	store(services, &StateEventType::RoomName, "", &big_id, big).await?;
+	store_signed(services, &StateEventType::RoomName, "", &fit_id, fit).await?;
+	store_signed(services, &StateEventType::RoomName, "", &big_id, big).await?;
 
 	let eval = Eval {
 		origin: server_name!("localhost"),

@@ -24,8 +24,8 @@ use crate::{
 	rooms::{short::ShortStateHash, timeline::RoomMutexGuard},
 	test_utils::{
 		StateEvent, alice, alice_join, bob, direct, fixture, full_state, public_room,
-		public_room_created, put_predecessor_data, room, state_event, state_with, store_outlier,
-		timeline_room, unmap_event, with_field,
+		public_room_created, put_predecessor_data, room, state_event, state_with, store_signed,
+		timeline_room, unmap_event,
 	},
 };
 
@@ -98,9 +98,8 @@ async fn a_local_state_change_waits_for_the_force_set_to_publish() -> Result {
 	let (joined, event) = public_successor(services, room_id, old).await?;
 	let member = &StateEventType::RoomMember;
 	let alice_key = alice().as_str();
-	let event = with_field(event, "event_id", json!(joined));
 
-	store_outlier(services, member, alice_key, &joined, event).await?;
+	store_signed(services, member, alice_key, &joined, event).await?;
 	put_predecessor_data(services, old, alice()).await?;
 
 	let alice_joins = (member.with_state_key(alice_key), joined.clone());
@@ -209,11 +208,9 @@ async fn a_failed_fork_auth_chain_refuses_the_resolution() -> Result {
 	timeline_room(services, room_id, [create, join]).await?;
 
 	let topic_key = StateEventType::RoomTopic.with_state_key("");
-	let name = with_field(name, "event_id", json!(ancestor));
-	let event = with_field(event, "event_id", json!(topic));
 
-	store_outlier(services, &StateEventType::RoomName, "", &ancestor, name).await?;
-	store_outlier(services, &topic_key.0, "", &topic, event).await?;
+	store_signed(services, &StateEventType::RoomName, "", &ancestor, name).await?;
+	store_signed(services, &topic_key.0, "", &topic, event).await?;
 
 	let current = pointer(services, room_id).await?;
 	let incoming = state_with(services, current, [(topic_key, topic)]).await?;

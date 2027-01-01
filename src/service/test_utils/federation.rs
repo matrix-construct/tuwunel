@@ -17,7 +17,7 @@ use tuwunel_matrix::{PduEvent, RawPduId, room_version::rules as room_version_rul
 
 use super::{
 	StateEvent, alice, remote_key, remote_signed, room_created, save_room_state, signed,
-	state_event, store_outlier, with_field,
+	state_event, store_signed, with_field,
 };
 use crate::Services;
 
@@ -150,8 +150,7 @@ pub(crate) async fn followed_room(services: &Services, creator: &UserId) -> Resu
 
 	let (join, event) = remote_signed(origin, &key, &RoomVersionId::V12, join)?;
 	let held = with_field(create.1.clone(), "room_id", json!(room));
-	let held = with_field(held, "event_id", json!(create.0));
-	let entry = store_outlier(services, &StateEventType::RoomCreate, "", &create.0, held).await?;
+	let entry = store_signed(services, &StateEventType::RoomCreate, "", &create.0, held).await?;
 
 	let _shortroomid = services
 		.short
