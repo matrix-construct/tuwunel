@@ -48,7 +48,7 @@ async fn deltas_route_by_meta_row() -> Result {
 			.short
 			.get_or_create_short_state(&cells)
 			.await?
-			.map(|(key, shorteventid)| (Some(key.clone()), shorteventid))
+			.map(|(key, shorteventid)| (key.clone(), shorteventid))
 			.collect();
 
 		let on_routes = (Base::from(&routes[from]), Base::from(&routes[to]));

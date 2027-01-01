@@ -269,9 +269,9 @@ async fn keyed_reads_give_each_entry_its_key() -> Result {
 		.collect()
 		.await;
 
-	let created = (Some(create.with_state_key("")), short_create);
-	let joined = (Some(member.with_state_key("@a:localhost")), short_a);
-	let retitled = (Some(topic.with_state_key("")), short_t2);
+	let created = (create.with_state_key(""), short_create);
+	let joined = (member.with_state_key("@a:localhost"), short_a);
+	let retitled = (topic.with_state_key(""), short_t2);
 
 	assert_eq!(
 		full,
@@ -739,7 +739,7 @@ where
 fn keys(entries: Vec<Option<KeyedEntry>>) -> Vec<Option<TypeStateKey>> {
 	entries
 		.into_iter()
-		.map(|entry| entry.and_then(at!(0)))
+		.map(|entry| entry.map(at!(0)))
 		.collect()
 }
 

@@ -13,15 +13,11 @@ use tuwunel_core::{
 	Result, boxed, implement,
 	itertools::Itertools,
 	pair_of,
-	utils::stream::{IterStream, TryIgnore, TryReadyExt},
+	utils::stream::{IterStream, TryIgnore},
 };
 use tuwunel_matrix::room::state::resolution::StateMap;
 
-use super::{
-	Base, Route,
-	route::missing,
-	state::{KeyedEntry, require_key},
-};
+use super::{Base, Route, route::missing, state::KeyedEntry};
 
 /// Streams the entries added between two states beside their keys.
 ///
@@ -75,7 +71,7 @@ async fn added_between(
 			return Err(missing(*shortstatehash)),
 	};
 
-	let added = cells.filter_map(|(key, shorteventid)| Some((Some(key), shorteventid?)));
+	let added = cells.filter_map(|(key, shorteventid)| Some((key, shorteventid?)));
 
 	Ok(added)
 }
@@ -99,11 +95,7 @@ pub(crate) async fn state_equals<'a, Handle>(
 where
 	Handle: Into<Base<'a>> + Send,
 {
-	let entries: Vec<_> = self
-		.state_full_keyed(base)
-		.ready_and_then(require_key)
-		.try_collect()
-		.await?;
+	let entries: Vec<_> = self.state_full_keyed(base).try_collect().await?;
 
 	if entries.len() != state.len() {
 		return Ok(false);

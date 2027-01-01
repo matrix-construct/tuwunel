@@ -100,7 +100,7 @@ pub(super) async fn full_reads(services: &Services, index: usize) -> Result<Full
 		.await?;
 
 	let keyed: Vec<_> = cells
-		.map(|(key, shorteventid)| (Some(key.clone()), shorteventid))
+		.map(|(key, shorteventid)| (key.clone(), shorteventid))
 		.collect();
 
 	let shorteventids = keyed

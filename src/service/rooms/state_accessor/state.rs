@@ -29,7 +29,7 @@ use tuwunel_core::{
 	Err, Error, Result, at, err, implement,
 	utils::{
 		result::FlatOk,
-		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, TryReadyExt, TryTools},
+		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, TryTools},
 	},
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
@@ -47,10 +47,7 @@ type EventIds = IntoIter<OwnedEventId>;
 /// How many of each event's occurrences a read leaves out.
 type Omitted = HashMap<ShortEventId, usize>;
 
-/// A state's entry beside its key.
-///
-/// Every read of a version gives the key.
-pub(super) type KeyedEntry = (Option<TypeStateKey>, ShortEventId);
+pub(super) type KeyedEntry = (TypeStateKey, ShortEventId);
 
 /// Reports whether a user was joined in a selected state snapshot.
 ///
@@ -700,7 +697,6 @@ where
 	Handle: Into<Base<'a>> + Send,
 {
 	self.state_full_keyed(base)
-		.ready_and_then(require_key)
 		.try_unzip()
 		.and_then(|(keys, shorteventids): (Vec<_>, Vec<_>)| {
 			self.services
@@ -713,19 +709,10 @@ where
 		.await
 }
 
-pub(super) fn require_key(
-	(key, shorteventid): KeyedEntry,
-) -> Result<(TypeStateKey, ShortEventId)> {
-	key.map(|key| (key, shorteventid)).ok_or_else(|| {
-		err!(Database("State key of short event {shorteventid} does not resolve."))
-	})
-}
-
 /// Streams every entry of a snapshot beside its key, in the snapshot's order.
 ///
 /// A route that does not resolve, or a handle without a version, is one error,
-/// and a row that does not decode is an error in its cell's place. Every other
-/// entry has its key.
+/// and a row that does not decode is an error in its cell's place.
 #[implement(super::Service)]
 pub fn state_full_keyed<'a, Handle>(
 	&'a self,
@@ -747,7 +734,6 @@ pub(super) fn keyed_on<'a>(
 			.services
 			.manifold
 			.version_full(version)
-			.map_ok(|(key, shorteventid)| (Some(key), shorteventid))
 			.left_stream(),
 
 		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),

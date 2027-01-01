@@ -196,9 +196,9 @@ fn lazy_filter_keeps_entries_by_witness_and_state_after() {
 	let keeps = |witness, key, after| lazy_filter(sender, witness, key, after);
 
 	for after in [false, true] {
-		assert!(keeps(None, None, after), "no witness drops an unresolved key");
+		assert!(keeps(None, None, after), "no witness drops an entry without its key");
 		assert!(keeps(None, Some(&unseen), after), "no witness drops a member");
-		assert!(!keeps(under, None, after), "a witness keeps an unresolved key");
+		assert!(!keeps(under, None, after), "a witness keeps an entry without its key");
 		assert!(!keeps(under, Some(&seen), after), "a witness keeps a seen member");
 		assert!(keeps(under, Some(&topic), after), "a witness drops a non-member");
 		assert!(keeps(under, Some(&own), after), "a witness drops the sender's member");

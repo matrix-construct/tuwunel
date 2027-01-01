@@ -148,16 +148,15 @@ fn to_device_limit_defaults_to_one_hundred() {
 }
 
 #[test]
-fn member_candidate_reads_unresolved_and_other_members() {
+fn member_candidate_reads_other_members() {
 	let sender = user_id!("@sender:example.com");
 	let member = |user_id: &UserId| StateEventType::RoomMember.with_state_key(user_id.as_str());
 	let (own, other) = (member(sender), member(user_id!("@other:example.com")));
 	let topic = StateEventType::RoomTopic.with_state_key("");
 
-	assert!(member_candidate(None, sender), "an unresolved key's event is not read");
-	assert!(member_candidate(Some(&other), sender), "another user's membership is not read");
-	assert!(!member_candidate(Some(&own), sender), "the sender's membership is read");
-	assert!(!member_candidate(Some(&topic), sender), "a non-member cell is read");
+	assert!(member_candidate(&other, sender), "another user's membership is not read");
+	assert!(!member_candidate(&own, sender), "the sender's membership is read");
+	assert!(!member_candidate(&topic, sender), "a non-member cell is read");
 }
 
 fn window(room_id: &RoomId, payload_count: u64) -> Window {

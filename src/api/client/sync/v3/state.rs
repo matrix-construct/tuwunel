@@ -370,12 +370,13 @@ pub(super) async fn calculate_state_changes<'a>(
 			.into_future()
 	});
 
-	// Only the lazy filter reads keys, so a dump without a witness reads none.
+	// Only the lazy filter looks at keys, so a dump without a witness passes none.
 	let current_state_ids = incremental.is_false().then_async(|| {
 		if witness.is_some() {
 			services
 				.state_accessor
 				.state_full_keyed(horizon)
+				.map_ok(|(key, shorteventid)| (Some(key), shorteventid))
 				.left_stream()
 		} else {
 			services
@@ -396,7 +397,7 @@ pub(super) async fn calculate_state_changes<'a>(
 		.chain(
 			state_diff_ids
 				.stream()
-				.map(move |ids| Ok((after, ids))),
+				.map(move |(key, shorteventid)| Ok((after, (Some(key), shorteventid)))),
 		)
 		.ready_try_filter_map(|(after, (key, shorteventid))| {
 			Ok(lazy_filter(sender_user, witness, key.as_ref(), after).then_some(shorteventid))
@@ -436,9 +437,10 @@ pub(super) async fn calculate_state_changes<'a>(
 
 /// Reports whether a sync sends a state entry, given its key when one was read.
 ///
-/// Every entry is sent without a witness. Under one, an entry whose key did not
-/// resolve is left out, and of the member events only the sender's is sent,
-/// plus, for an MSC4222 delta, those of users the witness does not cover.
+/// Every entry is sent without a witness, so its key is not needed then. Under
+/// one, an entry given without its key is left out. Of the member events only the
+/// sender's is sent. An MSC4222 delta also sends those of users the witness does
+/// not cover.
 pub(super) fn lazy_filter(
 	sender_user: &UserId,
 	witness: Option<&Witness>,

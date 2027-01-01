@@ -1,6 +1,6 @@
 use futures::TryStreamExt;
 use ruma::{OwnedEventId, event_id};
-use tuwunel_core::{Result, at, itertools::Itertools};
+use tuwunel_core::{Result, at, itertools::Itertools, ref_at};
 use tuwunel_matrix::TypeStateKey;
 
 use crate::test_utils::{mixed_fixture, mixed_state, unmap_event};
@@ -34,9 +34,9 @@ async fn pairs_each_cell_with_its_event() -> Result {
 
 		let by_handle = by_handle.expect("the version reads whole");
 		let by_route = accessor.state_full_keyed_complete(route).await?;
-		let keys = by_handle.iter().map(|(key, _)| Some(key));
+		let keys = by_handle.iter().map(ref_at!(0));
 
-		assert!(keys.eq(order.iter().map(Option::as_ref)), "the read of {manifold} is reordered");
+		assert!(keys.eq(&order), "the read of {manifold} is reordered");
 		assert_eq!(resolved, 1, "the read of {manifold} resolves it once");
 		assert_eq!(by_route, by_handle, "the state on the route of {manifold}");
 		assert_eq!(sorted(by_handle), expected, "the state at {manifold}");

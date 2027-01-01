@@ -261,11 +261,7 @@ pub fn view_full_keyed_ids(
 	&self,
 	view: StateView,
 ) -> impl Stream<Item = (TypeStateKey, OwnedEventId)> + Send + '_ {
-	let kept = self
-		.view_keyed(&view)
-		.ignore_err()
-		.ready_filter_map(|(key, shorteventid)| Some((key?, shorteventid)))
-		.boxed(); // symbol length
+	let kept = self.view_keyed(&view).ignore_err().boxed(); // symbol length
 
 	let cell = view.cell.map(|cell| (cell.key, cell.event_id));
 
@@ -287,7 +283,7 @@ fn view_keyed<'a>(
 
 	self.routed(Base::from(&view.base), move |route: &Route| {
 		self.keyed_on(route)
-			.ready_try_filter(move |(key, _)| *key != replaced)
+			.ready_try_filter(move |(key, _)| replaced.as_ref() != Some(key))
 	})
 }
 

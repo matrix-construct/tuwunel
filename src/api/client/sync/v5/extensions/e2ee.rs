@@ -213,7 +213,7 @@ async fn collect_room(
 
 	accessor
 		.state_added_keyed((since, current))
-		.ready_filter(|(key, _)| member_candidate(key.as_ref(), sender_user))
+		.ready_filter(|(key, _)| member_candidate(key, sender_user))
 		.broad_filter_map(async |(_, shorteventid)| {
 			services
 				.timeline
@@ -249,13 +249,13 @@ async fn collect_room(
 		.await
 }
 
-/// Reports whether an added state cell may be another user's membership, so
-/// its event is read.
+/// Reports whether an added state cell is another user's membership, so its
+/// event is read.
 ///
-/// A cell whose key did not resolve is read too, and its event's own type and
-/// state key decide.
-pub(super) fn member_candidate(key: Option<&TypeStateKey>, sender_user: &UserId) -> bool {
-	key.is_none_or(|(event_type, state_key)| {
-		*event_type == StateEventType::RoomMember && state_key != sender_user.as_str()
-	})
+/// The event's own type and state key are checked again once it is read.
+pub(super) fn member_candidate(
+	(event_type, state_key): &TypeStateKey,
+	sender_user: &UserId,
+) -> bool {
+	*event_type == StateEventType::RoomMember && state_key != sender_user.as_str()
 }

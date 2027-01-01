@@ -332,9 +332,10 @@ async fn state_the_timeline_filter_hides_reaches_the_state_section(
 /// state reads it with the rest, so either could send the old name beside the
 /// new one. As a membership event, it brings the member counts with it.
 ///
-/// A later kick reaches a lazy-loading client though the user sent nothing in
-/// the window, and leaves the start state's event in place when the state filter
-/// rejects it.
+/// A topic set ahead of the window is in the state section beside it, whether or
+/// not the client loads members lazily. A later kick reaches a lazy-loading client
+/// though the user sent nothing in the window, and leaves the start state's event
+/// in place when the state filter rejects it.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn a_hidden_rename_replaces_the_member_event(client: &Client<'_>) -> Result {
 	let services = client.services;
@@ -353,6 +354,11 @@ async fn a_hidden_rename_replaces_the_member_event(client: &Client<'_>) -> Resul
 	let before = sync(client, &[]).await?;
 	let since = field(&before, "next_batch")?;
 
+	client
+		.set_topic(&room, "ahead of the window")
+		.await?;
+
+	client.send_text(&room, "aside", "hello").await?;
 	renamed.rename(&user_id, "after").await?;
 	renamed
 		.send_text(&room, "spoken", "hello")
@@ -374,7 +380,13 @@ async fn a_hidden_rename_replaces_the_member_event(client: &Client<'_>) -> Resul
 		let names = member_events(&response, &room, &user_id)?
 			.map(|event| &event["content"]["displayname"]);
 
+		let topics = section_events(&response, &room, "state")?
+			.iter()
+			.filter(|event| event["type"] == "m.room.topic")
+			.map(|event| (event["state_key"].as_str(), event["content"]["topic"].as_str()));
+
 		assert!(names.eq(["after"]), "{case}: {response}");
+		assert!(topics.eq([(Some(""), Some("ahead of the window"))]), "{case} topic: {response}");
 		assert_eq!(
 			response["rooms"]["join"][room.as_str()]["summary"]["m.joined_member_count"],
 			2,
