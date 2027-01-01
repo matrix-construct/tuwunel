@@ -20,7 +20,7 @@ async fn pairs_each_cell_with_its_event() -> Result {
 	let accessor = &fixture.services.state_accessor;
 
 	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		let route = &accessor.route(manifold).await?;
+		let version = &accessor.route(manifold).await?;
 		let expected = sorted(mixed_state(index));
 		let order: Vec<_> = accessor
 			.state_full_keyed(manifold)
@@ -33,12 +33,15 @@ async fn pairs_each_cell_with_its_event() -> Result {
 			.await;
 
 		let by_handle = by_handle.expect("the version reads whole");
-		let by_route = accessor.state_full_keyed_complete(route).await?;
+		let by_version = accessor
+			.state_full_keyed_complete(version)
+			.await?;
+
 		let keys = by_handle.iter().map(ref_at!(0));
 
 		assert!(keys.eq(&order), "the read of {manifold} is reordered");
 		assert_eq!(resolved, 1, "the read of {manifold} resolves it once");
-		assert_eq!(by_route, by_handle, "the state on the route of {manifold}");
+		assert_eq!(by_version, by_handle, "the state by the version of {manifold}");
 		assert_eq!(sorted(by_handle), expected, "the state at {manifold}");
 	}
 

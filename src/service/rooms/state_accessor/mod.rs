@@ -53,7 +53,7 @@ use tuwunel_matrix::{
 
 pub(crate) use self::user_can::RedactionBy;
 pub use self::{
-	route::{Base, Resolved, Route},
+	route::{Base, Resolved},
 	view::StateView,
 };
 use crate::rooms::{manifold::Version, state::HeldState, timeline::Mapped};
@@ -65,7 +65,7 @@ use crate::rooms::{manifold::Version, state::HeldState, timeline::Mapped};
 pub struct Service {
 	services: Arc<crate::services::OnceServices>,
 
-	/// Counts route resolutions, so a test can see a request resolve a handle
+	/// Counts resolutions of a handle, so a test can see a request resolve one
 	/// once.
 	#[cfg(test)]
 	routes: AtomicUsize,

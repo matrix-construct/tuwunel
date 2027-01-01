@@ -1,5 +1,5 @@
-//! Compares two room states by their logical keys, each read on its handle's
-//! route.
+//! Compares two room states by their logical keys, each read at its handle's
+//! version.
 //!
 //! Both need a version. The comparison with a state map fails without one, and
 //! the best-effort additions are then empty.
@@ -17,7 +17,7 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::room::state::resolution::StateMap;
 
-use super::{Base, Route, route::missing, state::KeyedEntry};
+use super::{Base, state::KeyedEntry};
 
 /// Streams the entries added between two states beside their keys.
 ///
@@ -25,8 +25,8 @@ use super::{Base, Route, route::missing, state::KeyedEntry};
 /// changed cell contributes its new event, and a removed one nothing. The read
 /// is best effort: when either state cannot be read, nothing is added.
 ///
-/// Equal bases are not read. A handle never equals a route resolved from it, so
-/// a caller that resolved one side of an unchanged pair passes that route as
+/// Equal bases are not read. A handle never equals the version resolved from it,
+/// so a caller that resolved one side of an unchanged pair passes that version as
 /// both.
 #[implement(super::Service)]
 pub fn state_added_keyed<'a, Handle>(
@@ -60,16 +60,11 @@ async fn added_between(
 	to: Base<'_>,
 ) -> Result<impl Iterator<Item = KeyedEntry> + Send + use<>> {
 	let (from, to) = try_join(self.base_route(from), self.base_route(to)).await?;
-	let cells = match (&*from, &*to) {
-		| (Route::Manifold(from), Route::Manifold(to)) =>
-			self.services
-				.manifold
-				.delta_cells(from, to)
-				.await?,
-
-		| (Route::Legacy(shortstatehash), _) | (_, Route::Legacy(shortstatehash)) =>
-			return Err(missing(*shortstatehash)),
-	};
+	let cells = self
+		.services
+		.manifold
+		.delta_cells(&from, &to)
+		.await?;
 
 	let added = cells.filter_map(|(key, shorteventid)| Some((key, shorteventid?)));
 

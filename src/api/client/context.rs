@@ -361,7 +361,8 @@ where
 ///
 /// A state event is part of the state after it. An event without recorded
 /// state, such as a room's create event or a backfilled event, falls back to
-/// the state `fallback_state` selects for the requester, which may be none.
+/// the state `fallback_state` selects for the requester, which may be none. So
+/// does one whose recorded state has no version or cannot be read.
 async fn select_state(
 	services: &Services,
 	room_id: &RoomId,
@@ -423,9 +424,8 @@ async fn fallback_state(
 
 /// Builds the response's state after applying the request's filter.
 ///
-/// Keys are logical, since a departed member's state can hold a key with no
-/// short ID, and the filter applies to that key like any other. The type and
-/// the lazy-loading options are judged on the key, before the event is loaded.
+/// The type and the lazy-loading options are judged on an entry's key, before its
+/// event is loaded.
 async fn build_state_response(
 	services: &Services,
 	state: Option<StateView>,

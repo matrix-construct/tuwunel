@@ -682,7 +682,7 @@ where
 		return Ok(StateMap::new());
 	}
 
-	let route = self
+	let version = self
 		.services
 		.state_accessor
 		.route(shortstatehash)
@@ -695,7 +695,7 @@ where
 		.try_filter_map(async |key: TypeStateKey| {
 			self.services
 				.state_accessor
-				.state_get_shortid(&route, &key.0, &key.1)
+				.state_get_shortid(&version, &key.0, &key.1)
 				.await
 				.map(|shorteventid| (key, shorteventid))
 				.optional()

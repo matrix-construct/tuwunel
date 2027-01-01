@@ -128,9 +128,9 @@ pub fn room_state_keys_with_ids<'a>(
 
 /// Streams state keys for one current state event type.
 ///
-/// Failure to read the room's state pointer is yielded as an error. A pointer to a
-/// handle without a version gives no keys, and an entry that cannot be read is
-/// omitted.
+/// Failure to read the room's state pointer is yielded as an error. A pointer
+/// whose handle has no version, or whose version cannot be read, gives no keys,
+/// and an entry that cannot be read is omitted.
 #[implement(super::Service)]
 #[tracing::instrument(skip(self), level = "debug")]
 pub fn room_state_keys<'a>(

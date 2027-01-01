@@ -347,7 +347,7 @@ where
 ///
 /// It is the state the requester may read, which for a former member is the one
 /// at the end of their last join. An admin reads the current state. The view
-/// carries its route, as each member is a read of its own.
+/// keeps its version once resolved, as each member is a read of its own.
 #[tracing::instrument(level = "trace", skip_all)]
 async fn members_view(
 	services: &Services,

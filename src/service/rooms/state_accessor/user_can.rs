@@ -276,14 +276,13 @@ where
 	Pdu: Event,
 {
 	let state = &self.services.state;
-	let resolve = |shortstatehash| self.resolve(shortstatehash);
 	let recorded = state
 		.pdu_shortstatehash(pdu.event_id())
 		.await
 		.present()?
-		.map_async(resolve)
-		.await
-		.filter(|base| !base.is_missing());
+		.map_async(|shortstatehash| self.resolve_versioned(shortstatehash))
+		.map(Option::flatten)
+		.await;
 
 	if let Some(base) = recorded {
 		return Ok(Some(Snapshot { base, recorded: true }));
@@ -293,7 +292,7 @@ where
 		.get_room_shortstatehash(pdu.room_id())
 		.await
 		.present()?
-		.map_async(resolve)
+		.map_async(|shortstatehash| self.resolve(shortstatehash))
 		.await
 		.map(|base| Snapshot { base, recorded: false });
 

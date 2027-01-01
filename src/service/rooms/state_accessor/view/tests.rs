@@ -105,11 +105,11 @@ async fn point_reads_route_by_meta_row() -> Result {
 		.await;
 
 	assert_eq!(answers?, expected, "the view over {base} reads its cell, then its base");
-	assert_eq!(built, 1, "building the view over {base} resolves its route once");
-	assert_eq!(resolved, 0, "the view over {base} carries its route to its reads");
-	assert_eq!(plain, StateView::from(base), "a carried route makes no other view of {base}");
+	assert_eq!(built, 1, "building the view over {base} resolves it once");
+	assert_eq!(resolved, 0, "the view over {base} carries its version to its reads");
+	assert_eq!(plain, StateView::from(base), "a carried version makes no other view of {base}");
 	assert_eq!(plain_topic?.as_deref(), Some(topic_a), "the topic at {base}");
-	assert_eq!(plain_resolved, 0, "a message's view over {base} carries its route too");
+	assert_eq!(plain_resolved, 0, "a message's view over {base} carries its version too");
 
 	let unresolved = StateView::from(base);
 	let (resolved, answer) = accessor
@@ -207,7 +207,8 @@ fn store_dave(services: &Services, room_id: &RoomId) -> Result<PduEvent> {
 /// Each strict read of a view over a state with no version returns one error.
 ///
 /// The legacy snapshot under the handle is complete, so a fallback would return
-/// both of its events.
+/// both of its events. The view of an event recorded with that state is not built
+/// at all, so its caller can choose another state.
 #[tokio::test]
 async fn a_view_over_a_state_with_no_version_misses() -> Result {
 	let Some(fixture) = fixture(without_admin_room()).await? else {
@@ -225,9 +226,26 @@ async fn a_view_over_a_state_with_no_version_misses() -> Result {
 	let keyed: Vec<_> = accessor.view_keyed(&view).collect().await;
 	let strict = strict_ids(accessor, view).await;
 
+	let join = services
+		.timeline
+		.get_pdu(event_id!("$unplaced_join"))
+		.await?;
+
+	let shorteventid = services
+		.short
+		.get_shorteventid(join.event_id())
+		.await?;
+
+	services
+		.state
+		.put_event_state((shorteventid, handle));
+
+	let after = accessor.state_after_event(&join).await;
+
 	assert!(missed(&create), "the create event: {create:?}");
 	assert!(missed_once(&keyed), "the keyed entries are not one error: {keyed:?}");
 	assert!(missed_once(&strict), "the PDUs are not one error: {strict:?}");
+	assert!(missed(&after), "the state after the join: {after:?}");
 
 	Ok(())
 }
@@ -299,7 +317,7 @@ async fn a_routed_view_reads_on_its_route() -> Result {
 		.resolutions(accessor.route_view(view.clone()))
 		.await;
 
-	assert_eq!((resolved, again), (0, view), "a view that carries a route keeps it");
+	assert_eq!((resolved, again), (0, view), "a view that carries a version keeps it");
 
 	let departure = services
 		.timeline
@@ -428,7 +446,8 @@ async fn reads(accessor: &Service, view: &StateView) -> Result<Reads> {
 
 /// Reads the view of an event whose own state is `base`.
 ///
-/// The view carries its base's route, so none of its reads may resolve it again.
+/// The view carries its base's version, so none of its reads may resolve it
+/// again.
 async fn overlaid_reads(
 	services: &Services,
 	event_id: &EventId,

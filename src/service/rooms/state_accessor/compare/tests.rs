@@ -24,7 +24,7 @@ async fn deltas_route_by_meta_row() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 	let manifold = mixed.manifold;
-	let routes = [
+	let versions = [
 		accessor.route(manifold[0]).await?,
 		accessor.route(manifold[1]).await?,
 		accessor.route(manifold[2]).await?,
@@ -51,9 +51,9 @@ async fn deltas_route_by_meta_row() -> Result {
 			.map(|(key, shorteventid)| (key.clone(), shorteventid))
 			.collect();
 
-		let on_routes = (Base::from(&routes[from]), Base::from(&routes[to]));
-		let routed_additions: Vec<_> = accessor
-			.state_added_keyed(on_routes)
+		let resolved = (Base::from(&versions[from]), Base::from(&versions[to]));
+		let by_version: Vec<_> = accessor
+			.state_added_keyed(resolved)
 			.collect_sorted()
 			.await;
 
@@ -62,7 +62,7 @@ async fn deltas_route_by_meta_row() -> Result {
 			.collect_sorted()
 			.await;
 
-		assert_eq!(routed_additions, expected, "state {to} beside state {from}, by their routes");
+		assert_eq!(by_version, expected, "state {to} beside state {from}, by their versions");
 		assert_eq!(added, expected, "state {to} beside state {from}");
 	}
 

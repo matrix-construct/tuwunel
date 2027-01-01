@@ -40,12 +40,12 @@ use crate::{
 			tests::{collected, damage_checked, oracle::cell},
 		},
 		short::{ShortEventId, ShortStateHash},
-		state_accessor::{Base, Route, Service},
+		state_accessor::{Base, Service},
 		state_compressor::CompressedState,
 	},
 	test_utils::{
-		compress_state, fixture, mixed_cells, mixed_fixture, owned_id, refused, save_room_state,
-		unmap_event,
+		compress_state, fixture, missed, mixed_cells, mixed_fixture, owned_id, refused,
+		save_room_state, unmap_event,
 	},
 };
 
@@ -310,46 +310,40 @@ async fn point_reads_route_by_meta_row() -> Result {
 		[HistoryVisibility::Joined, HistoryVisibility::Joined, HistoryVisibility::Invited];
 
 	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		let route = &accessor.route(manifold).await?;
-
-		assert!(matches!(route, Route::Manifold(_)), "{manifold} routes to the manifold");
+		let version = &accessor.route(manifold).await?;
 
 		for (event_type, state_key, held) in mixed_cells() {
 			let cell = (&event_type, state_key);
 			let expected = expected_cell_reads(services, held[index]).await?;
 			let by_handle = cell_reads(accessor, manifold, cell).await;
-			let by_route = cell_reads(accessor, route, cell).await;
+			let by_version = cell_reads(accessor, version, cell).await;
 
 			assert!(
-				by_handle
-					.as_ref()
-					.is_ok_and(|reads| reads.eq(&expected)),
+				holds(&by_handle, &expected),
 				"{event_type} {state_key:?} at {manifold}: {by_handle:?}, not {expected:?}"
 			);
 
 			assert!(
-				by_route
-					.as_ref()
-					.is_ok_and(|reads| reads.eq(&expected)),
-				"{event_type} {state_key:?} on the route of {manifold}: {by_route:?}"
+				holds(&by_version, &expected),
+				"{event_type} {state_key:?} by the version of {manifold}: {by_version:?}"
 			);
 		}
 
 		for (user_id, memberships) in users {
 			let expected = expected_member_reads(memberships[index]);
 			let by_handle = member_reads(accessor, manifold, user_id).await?;
-			let by_route = member_reads(accessor, route, user_id).await?;
+			let by_version = member_reads(accessor, version, user_id).await?;
 
 			assert_eq!(by_handle, expected, "{user_id} at {manifold}");
-			assert_eq!(by_route, expected, "{user_id} on the route of {manifold}");
+			assert_eq!(by_version, expected, "{user_id} by the version of {manifold}");
 		}
 
 		let expected = &visibilities[index];
 		let answers = [
 			accessor.try_history_visibility(manifold).await?,
-			accessor.try_history_visibility(route).await?,
+			accessor.try_history_visibility(version).await?,
 			accessor.history_visibility(manifold).await,
-			accessor.history_visibility(route).await,
+			accessor.history_visibility(version).await,
 		];
 
 		assert!(
@@ -359,17 +353,50 @@ async fn point_reads_route_by_meta_row() -> Result {
 	}
 
 	let first = mixed.manifold[0];
-	let route = &accessor.route(first).await?;
+	let version = &accessor.route(first).await?;
 	let by_handle = accessor
 		.resolutions(accessor.user_was_joined(first, alice))
 		.await;
 
-	let by_route = accessor
-		.resolutions(accessor.user_was_joined(route, alice))
+	let by_version = accessor
+		.resolutions(accessor.user_was_joined(version, alice))
 		.await;
 
 	assert_eq!(by_handle, (1, true), "a read by handle resolves it once, at its root");
-	assert_eq!(by_route, (0, true), "a read by route resolves nothing");
+	assert_eq!(by_version, (0, true), "a read by version resolves nothing");
+
+	Ok(())
+}
+
+/// A handle resolves to its version, one without a version misses, and a failed
+/// read is its own error.
+///
+/// Taken for a miss, the failed read would show a state as lost.
+#[tokio::test]
+async fn route_resolves_a_version_or_misses() -> Result {
+	let Some((fixture, mixed)) = mixed_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+
+	for manifold in mixed.manifold {
+		let version = accessor.route(manifold).await?;
+		let named = services.manifold.resolve(manifold).await?;
+
+		assert_eq!(Some(version), named, "the version of {manifold}");
+	}
+
+	let unsaved = accessor.route(UNSAVED).await;
+
+	assert!(missed(&unsaved), "a handle without a version resolved: {unsaved:?}");
+
+	services.manifold.meta_read.fail();
+
+	let failed = accessor.route(UNSAVED).await;
+
+	assert!(refused(&failed), "a failed read of {UNSAVED} answered {failed:?}");
 
 	Ok(())
 }
@@ -384,7 +411,7 @@ async fn a_failed_route_fails_the_read() -> Result {
 	let accessor = &services.state_accessor;
 	let manifold = mixed.manifold[1];
 	let create = StateEventType::RoomCreate;
-	let route = &accessor.route(manifold).await?;
+	let version = &accessor.route(manifold).await?;
 	let created = services
 		.short
 		.get_shorteventid(event_id!("$create"))
@@ -397,7 +424,7 @@ async fn a_failed_route_fails_the_read() -> Result {
 			.state_get_shortid(handle, &create, "")
 			.await;
 
-		assert!(refused(&read), "{handle} answered {read:?} without its route");
+		assert!(refused(&read), "{handle} answered {read:?} without its version");
 
 		let of_type = accessor.state_keys_with_shortids(handle, &create);
 		let of_type: Vec<_> = of_type.collect().await;
@@ -413,18 +440,18 @@ async fn a_failed_route_fails_the_read() -> Result {
 	}
 
 	let read = accessor
-		.state_get_shortid(route, &create, "")
+		.state_get_shortid(version, &create, "")
 		.await;
 
-	let full: Vec<_> = accessor.state_full_keyed(route).collect().await;
+	let full: Vec<_> = accessor.state_full_keyed(version).collect().await;
 	let cells = full.iter().filter(|entry| entry.is_ok()).count();
 
 	assert!(
 		read.as_ref().is_ok_and(|read| read.eq(&created)),
-		"a read on {route:?} resolved it again: {read:?}"
+		"a read on {version:?} resolved it again: {read:?}"
 	);
 
-	assert_eq!(cells, 7, "a full read on {route:?} resolved it again: {full:?}");
+	assert_eq!(cells, 7, "a full read on {version:?} resolved it again: {full:?}");
 
 	Ok(())
 }
@@ -446,22 +473,22 @@ async fn type_reads_route_by_meta_row() -> Result {
 	];
 
 	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		let route = &accessor.route(manifold).await?;
+		let version = &accessor.route(manifold).await?;
 
 		for event_type in &event_types {
 			let expected = expected_type_reads(services, index, event_type).await?;
 			let by_handle = type_reads(accessor, manifold, event_type).await?;
-			let by_route = type_reads(accessor, route, event_type).await?;
+			let by_version = type_reads(accessor, version, event_type).await?;
 
 			assert_eq!(by_handle, expected, "{event_type} at {manifold}");
-			assert_eq!(by_route, expected, "{event_type} on the route of {manifold}");
+			assert_eq!(by_version, expected, "{event_type} by the version of {manifold}");
 		}
 	}
 
 	let first = mixed.manifold[0];
-	let route = &accessor.route(first).await?;
+	let version = &accessor.route(first).await?;
 	let by_handle = accessor.state_type_pdus(first, &member).count();
-	let by_route = accessor.state_type_pdus(route, &member).count();
+	let by_version = accessor.state_type_pdus(version, &member).count();
 
 	assert_eq!(
 		accessor.resolutions(by_handle).await,
@@ -470,9 +497,9 @@ async fn type_reads_route_by_meta_row() -> Result {
 	);
 
 	assert_eq!(
-		accessor.resolutions(by_route).await,
+		accessor.resolutions(by_version).await,
 		(0, 2),
-		"a type read by route resolves nothing"
+		"a type read by version resolves nothing"
 	);
 
 	Ok(())
@@ -488,13 +515,13 @@ async fn full_reads_route_by_meta_row() -> Result {
 	let accessor = &services.state_accessor;
 
 	for (index, manifold) in mixed.manifold.into_iter().enumerate() {
-		let route = &accessor.route(manifold).await?;
+		let version = &accessor.route(manifold).await?;
 		let expected = expected_full_reads(services, index).await?;
 		let by_handle = full_reads(accessor, manifold).await?;
-		let by_route = full_reads(accessor, route).await?;
+		let by_version = full_reads(accessor, version).await?;
 
 		assert_eq!(by_handle, expected, "the state at {manifold}");
-		assert_eq!(by_route, expected, "the state on the route of {manifold}");
+		assert_eq!(by_version, expected, "the state by the version of {manifold}");
 	}
 
 	let retained = accessor
@@ -629,6 +656,12 @@ where
 		tried_content,
 		contained,
 	})
+}
+
+fn holds(reads: &Result<CellReads>, expected: &CellReads) -> bool {
+	reads
+		.as_ref()
+		.is_ok_and(|reads| reads == expected)
 }
 
 async fn member_reads<'a, Handle>(

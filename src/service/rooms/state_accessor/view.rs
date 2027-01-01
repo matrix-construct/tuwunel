@@ -21,22 +21,25 @@ use tuwunel_core::{
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, TypeStateKey};
 
 use super::{
-	Base, Resolved, Route,
+	Base, Resolved,
 	state::{KeyedEntry, keyed},
 };
-use crate::rooms::short::{ShortEventId, ShortStateHash};
+use crate::rooms::{
+	manifold::Version,
+	short::{ShortEventId, ShortStateHash},
+};
 
 /// The state a read selects.
 ///
 /// Without a cell the base is the state itself. With one, equal bases do not
-/// make equal states, so views compare by both; the route is the base's own, so
+/// make equal states, so views compare by both; the version is the base's own, so
 /// whether a view carries it makes no difference.
 #[derive(Clone, Debug)]
 pub struct StateView {
 	/// The stored snapshot; with a cell, `base before P`, the state before the
 	/// event P whose cell it sets.
 	///
-	/// It has its route when the read that built the view resolved it.
+	/// It has its version when the read that built the view resolved it.
 	base: Resolved,
 
 	/// The event's own state cell, set to the event.
@@ -74,11 +77,11 @@ impl Display for StateView {
 /// Returns the state after an event: its own snapshot with its cell set to it.
 ///
 /// This is the event's intrinsic state, not necessarily what the room
-/// installed after it. An event without a recorded snapshot is not found, and
-/// a non-state event's view is its snapshot. Building the view reads the
-/// event's snapshot association and that snapshot's route, without loading the
-/// snapshot or writing anything. The view keeps the route, so its reads do not
-/// resolve it again.
+/// installed after it. An event without a recorded snapshot is not found, one
+/// whose snapshot has no version is an error, and a non-state event's view is its
+/// snapshot. Building the view reads the event's snapshot association and
+/// resolves that snapshot, without loading it or writing anything. The view keeps
+/// the version, so its reads do not resolve it again.
 #[implement(super::Service)]
 #[tracing::instrument(
 	level = "debug",
@@ -94,8 +97,8 @@ pub async fn state_after_event<E: Event>(&self, event: &E) -> Result<StateView> 
 		.pdu_shortstatehash(event.event_id())
 		.await?;
 
-	let route = self.route(shortstatehash).map_ok(Some).await?;
-	let base = Resolved { shortstatehash, route };
+	let version = self.route(shortstatehash).map_ok(Some).await?;
+	let base = Resolved { shortstatehash, version };
 
 	Ok(StateView { base, cell: cell_of(event) })
 }
@@ -185,13 +188,13 @@ pub async fn view_get(
 	}
 }
 
-/// Resolves a view's route, for a caller that reads the view more than once.
+/// Resolves a view's base, for a caller that reads the view more than once.
 ///
-/// A view that carries a route keeps it. After a failed resolution the view
+/// A view that carries a version keeps it. After a failed resolution the view
 /// carries none, so each read resolves for itself and fails as it would alone.
 #[implement(super::Service)]
 pub async fn route_view(&self, view: StateView) -> StateView {
-	if view.base.route.is_some() {
+	if view.base.version.is_some() {
 		return view;
 	}
 
@@ -280,8 +283,8 @@ fn view_keyed<'a>(
 ) -> impl Stream<Item = Result<KeyedEntry>> + Send + use<'a> {
 	let replaced = view.cell.as_ref().map(|cell| cell.key.clone());
 
-	self.routed(Base::from(&view.base), move |route: &Route| {
-		self.keyed_on(route)
+	self.routed(Base::from(&view.base), move |version: &Version| {
+		self.keyed_on(version)
 			.ready_try_filter(move |(key, _)| replaced.as_ref() != Some(key))
 	})
 }

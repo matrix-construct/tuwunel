@@ -1,6 +1,6 @@
 //! Reads events and short IDs from a historical room-state snapshot.
 //!
-//! A read takes a state handle, or the route a request already resolved for it,
+//! A read takes a state handle, or the version a request already resolved it to,
 //! and a handle without a version is an error to a strict read.
 //!
 //! Strict streams preserve snapshot and reverse-mapping errors, and the listings
@@ -34,11 +34,8 @@ use tuwunel_core::{
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
 
-use super::{
-	Base, Route,
-	route::{missing, missing_entries},
-};
-use crate::rooms::{short::ShortEventId, timeline::Mapped};
+use super::Base;
+use crate::rooms::{manifold::Version, short::ShortEventId, timeline::Mapped};
 
 type Listing = ((Vec<StateKey>, Vec<ShortEventId>), Vec<Error>);
 
@@ -230,8 +227,8 @@ where
 
 /// Reports whether a state snapshot contains one state tuple.
 ///
-/// A base without a version, or a failure to resolve its route or to read the
-/// cell, is treated as absence.
+/// A base without a version, or a failure to resolve it or to read the cell, is
+/// treated as absence.
 #[implement(super::Service)]
 pub async fn state_contains<'a, Handle>(
 	&self,
@@ -314,7 +311,7 @@ where
 /// Finds one short event ID in a selected state snapshot.
 ///
 /// `None` when the state does not hold the tuple. A base without a version, or a
-/// failure while resolving its route or reading the cell, is an error.
+/// failure while resolving it or reading the cell, is an error.
 #[implement(super::Service)]
 async fn state_find_shortid(
 	&self,
@@ -322,15 +319,12 @@ async fn state_find_shortid(
 	event_type: &StateEventType,
 	state_key: &str,
 ) -> Result<Option<ShortEventId>> {
-	match &*self.base_route(base).await? {
-		| Route::Manifold(version) =>
-			self.services
-				.manifold
-				.version_get(version, event_type, state_key)
-				.await,
+	let version = self.base_route(base).await?;
 
-		| Route::Legacy(shortstatehash) => Err(missing(*shortstatehash)),
-	}
+	self.services
+		.manifold
+		.version_get(&version, event_type, state_key)
+		.await
 }
 
 /// Streams resolvable events of one type from a state snapshot.
@@ -394,9 +388,9 @@ where
 
 /// Streams state keys and short event IDs for one type in a snapshot.
 ///
-/// A failure to resolve the base's route is yielded as an error, as are a handle
-/// without a version and each entry that cannot be read. The read visits the
-/// requested type alone, so damage to another type cannot interrupt it.
+/// A base that does not resolve to a version is yielded as an error, and so is
+/// each entry that cannot be read. The read visits the requested type alone, so
+/// damage to another type cannot interrupt it.
 #[implement(super::Service)]
 pub fn state_keys_with_shortids<'a, Handle>(
 	&'a self,
@@ -406,24 +400,11 @@ pub fn state_keys_with_shortids<'a, Handle>(
 where
 	Handle: Into<Base<'a>>,
 {
-	self.routed(base.into(), |route: &Route| self.keys_with_shortids_on(route, event_type))
-}
-
-#[implement(super::Service)]
-fn keys_with_shortids_on<'a>(
-	&'a self,
-	route: &Route,
-	event_type: &'a StateEventType,
-) -> impl Stream<Item = Result<(StateKey, ShortEventId)>> + Send + use<'a> {
-	match route {
-		| Route::Manifold(version) => self
-			.services
+	self.routed(base.into(), |version: &Version| {
+		self.services
 			.manifold
 			.version_type(version, event_type)
-			.left_stream(),
-
-		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
-	}
+	})
 }
 
 /// Streams state keys for one event type in a snapshot.
@@ -556,7 +537,7 @@ where
 /// Best effort, as [`Self::state_full_event_ids`] is. Each member cell whose
 /// state key is a user ID `omit` selects removes one occurrence of its event, so
 /// an entry of another cell stays even when an omitted one names the same event.
-/// The base's route is resolved once for both of its reads.
+/// The base is resolved once for both of its reads.
 #[implement(super::Service)]
 pub fn state_full_event_ids_omitting_members<'a, Handle, Omit>(
 	&'a self,
@@ -567,12 +548,14 @@ where
 	Handle: Into<Base<'a>>,
 	Omit: Fn(&UserId) -> bool + Send + 'a,
 {
-	let kept = self.routed(base.into(), move |route: &Route| {
-		let route_of_all = route.clone(); // outlives the borrow, for the read after the fold
+	let kept = self.routed(base.into(), move |version: &Version| {
+		let whole = version.clone(); // outlives the borrow, for the read after the fold
 		let surviving =
-			move |omitted| surviving(self.shorteventids_on(&route_of_all).ignore_err(), omitted);
+			move |omitted| surviving(self.shorteventids_on(&whole).ignore_err(), omitted);
 
-		self.keys_with_shortids_on(route, &StateEventType::RoomMember)
+		self.services
+			.manifold
+			.version_type(version, &StateEventType::RoomMember)
 			.ready_filter_map(Result::ok)
 			.ready_filter(move |(state_key, _)| {
 				<&UserId>::try_from(state_key.as_str()).is_ok_and(&omit)
@@ -628,8 +611,8 @@ fn count_omitted(mut omitted: Omitted, shorteventid: ShortEventId) -> Omitted {
 
 /// Streams every entry's short event ID in a snapshot, in its order.
 ///
-/// A route that does not resolve, or a handle without a version, is one error
-/// item, and a row that does not decode is an error item of its own.
+/// A base that does not resolve to a version is one error item, and a row that
+/// does not decode is an error item of its own.
 #[implement(super::Service)]
 pub fn state_full_shorteventids<'a, Handle>(
 	&'a self,
@@ -638,15 +621,15 @@ pub fn state_full_shorteventids<'a, Handle>(
 where
 	Handle: Into<Base<'a>>,
 {
-	self.routed(base.into(), |route: &Route| self.shorteventids_on(route))
+	self.routed(base.into(), |version: &Version| self.shorteventids_on(version))
 }
 
 #[implement(super::Service)]
 fn shorteventids_on<'a>(
 	&'a self,
-	route: &Route,
+	version: &Version,
 ) -> impl Stream<Item = Result<ShortEventId>> + Send + use<'a> {
-	self.keyed_on(route).map_ok(at!(1))
+	self.keyed_on(version).map_ok(at!(1))
 }
 
 /// Loads every entry of a state beside its key, with event IDs resolved.
@@ -681,8 +664,8 @@ where
 
 /// Streams every entry of a snapshot beside its key, in the snapshot's order.
 ///
-/// A route that does not resolve, or a handle without a version, is one error,
-/// and a row that does not decode is an error in its cell's place.
+/// A base that does not resolve to a version is one error, and a row that does
+/// not decode is an error in its cell's place.
 #[implement(super::Service)]
 pub fn state_full_keyed<'a, Handle>(
 	&'a self,
@@ -691,21 +674,13 @@ pub fn state_full_keyed<'a, Handle>(
 where
 	Handle: Into<Base<'a>>,
 {
-	self.routed(base.into(), |route: &Route| self.keyed_on(route))
+	self.routed(base.into(), |version: &Version| self.keyed_on(version))
 }
 
 #[implement(super::Service)]
 pub(super) fn keyed_on<'a>(
 	&'a self,
-	route: &Route,
+	version: &Version,
 ) -> impl Stream<Item = Result<KeyedEntry>> + Send + use<'a> {
-	match route {
-		| Route::Manifold(version) => self
-			.services
-			.manifold
-			.version_full(version)
-			.left_stream(),
-
-		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
-	}
+	self.services.manifold.version_full(version)
 }
