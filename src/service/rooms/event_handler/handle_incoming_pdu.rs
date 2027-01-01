@@ -193,7 +193,7 @@ async fn handle_offered<'a>(
 	intake: Intake,
 ) -> Result<Handled> {
 	// 1. Skip the PDU if we already have it as a timeline event
-	if let Some(pdu_id) = self.accepted(event_id).await {
+	if let Some(pdu_id) = self.accepted(room_id, event_id).await? {
 		return Ok(Some((pdu_id, false)));
 	}
 
@@ -278,7 +278,7 @@ pub(crate) async fn handle_local_pdu<'a>(
 
 	let _federation = self.mutex_federation.lock(room_id).await;
 
-	if let Some(pdu_id) = self.accepted(event_id).await {
+	if let Some(pdu_id) = self.accepted(room_id, event_id).await? {
 		return Ok(Some((pdu_id, false)));
 	}
 
@@ -296,13 +296,26 @@ pub(crate) async fn handle_local_pdu<'a>(
 	.await
 }
 
-/// The timeline row of an event this server already accepted.
+/// The timeline row of an event this server already accepted into the room.
 ///
 /// Such an event needs no handling, so a caller returns this row before it
-/// writes anything. Any read error reads as absent, leaving the event to be
-/// handled.
+/// writes anything. A row that cannot be read reads as absent, leaving the
+/// event to be handled. A row of another room is refused, as
+/// [`Self::row_in_room`] describes.
 #[implement(super::Service)]
-pub(super) async fn accepted(&self, event_id: &EventId) -> Option<RawPduId> {
+#[tracing::instrument(
+	level = "trace",
+	skip_all,
+	fields(
+		%room_id,
+		%event_id,
+	),
+)]
+pub(super) async fn accepted(
+	&self,
+	room_id: &RoomId,
+	event_id: &EventId,
+) -> Result<Option<RawPduId>> {
 	let pdu_id = self.services.timeline.get_pdu_id(event_id);
 
 	#[cfg(test)]
@@ -311,7 +324,43 @@ pub(super) async fn accepted(&self, event_id: &EventId) -> Option<RawPduId> {
 	pdu_id
 		.inspect_ok(|pdu_id| debug!(?pdu_id, "Exists."))
 		.ok()
+		.then(|row| self.row_in_room(room_id, row))
 		.await
+}
+
+/// Hands back an event's timeline row, refusing one of another room.
+///
+/// The sender names an event's ID in room versions 1 and 2, so the ID can find
+/// the row of an event in another room. A failure to read the room's short ID
+/// is returned.
+#[implement(super::Service)]
+#[tracing::instrument(
+	level = "trace",
+	skip_all,
+	fields(
+		%room_id,
+	),
+)]
+pub(super) async fn row_in_room(
+	&self,
+	room_id: &RoomId,
+	row: Option<RawPduId>,
+) -> Result<Option<RawPduId>> {
+	let Some(pdu_id) = row else {
+		return Ok(None);
+	};
+
+	let shortroomid = self
+		.services
+		.short
+		.get_shortroomid(room_id)
+		.await?;
+
+	if !pdu_id.is_in_room(shortroomid) {
+		return Err!(Request(InvalidParam("The event is not in this room.")));
+	}
+
+	Ok(row)
 }
 
 /// Check an admitted event as an outlier and, for a timeline event, fetch the

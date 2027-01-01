@@ -43,6 +43,7 @@ use self::{
 	client::{Client, register},
 	federation::{send, submit},
 	fixture::boot,
+	legacy::a_named_event_binds_to_the_room,
 	membership_pdu::prepare,
 	room_state::state_id,
 	sign::sign,
@@ -56,6 +57,9 @@ mod room_state;
 
 #[path = "client/event.rs"]
 mod event;
+
+#[path = "federation_room_event_binding/legacy.rs"]
+mod legacy;
 
 #[path = "federation/membership_pdu.rs"]
 mod membership_pdu;
@@ -137,11 +141,15 @@ struct Pdus {
 /// `/get_missing_events` cannot redact drops out of its response. An auth chain
 /// that cannot be walked drops out of a `/state`, `/state_ids` or `/event_auth`
 /// response the same way.
+///
+/// In a version 1 room, a join or a leave under the ID of an event held in
+/// another room is refused, and so is a join under that of another user's join to
+/// the room.
 #[test]
 fn federation_routes_bind_events_to_rooms() -> Result { boot("room-event-binding", [], exercise) }
 
 async fn exercise(services: &Services, base: &str) -> Result {
-	register(services, "binding", OWNER_TOKEN).await?;
+	let owner_id = register(services, "binding", OWNER_TOKEN).await?;
 
 	let member_id = register(services, "bindingmember", MEMBER_TOKEN).await?;
 	let owner = Client { services, base, token: OWNER_TOKEN };
@@ -188,6 +196,8 @@ async fn exercise(services: &Services, base: &str) -> Result {
 		auth_chain_closes_over_state(&owner, &member, &member_id, version).await?;
 		auth_chain_closes_over_the_requested_event(&owner, &member, &member_id, version).await?;
 	}
+
+	a_named_event_binds_to_the_room(&owner, &owner_id, &member_id, &event).await?;
 
 	let joiner_id = register(services, "bindingjoiner", JOINER_TOKEN).await?;
 

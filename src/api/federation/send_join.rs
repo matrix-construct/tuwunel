@@ -28,13 +28,33 @@ use tuwunel_matrix::{
 	pdu::{RawPduId, into_outgoing_federation},
 	room_version::rules,
 };
-use tuwunel_service::{Services, rooms::short::ShortStateHash};
+use tuwunel_service::{Services, membership::is_member_event, rooms::short::ShortStateHash};
 
 use super::utils::{
 	auth_chain_pdu, check_origin_field, joins_by_condition, require_known_room, state_pdu,
 	submitted_membership, walk_state_auth_chain,
 };
 use crate::Ruma;
+
+/// A join submitted under an event ID this server already holds.
+///
+/// The row the ID finds need not be the submitted event, so it is checked before
+/// it is served.
+struct Retry<'a> {
+	room_id: &'a RoomId,
+	joining_user: &'a UserId,
+	event_id: &'a EventId,
+
+	/// The timeline row the event ID finds.
+	pdu_id: &'a RawPduId,
+	room_version: &'a RoomVersionId,
+
+	/// The room's state as the retry finds it.
+	snapshot: ShortStateHash,
+
+	/// The event as the retry sends it.
+	submitted: CanonicalJsonObject,
+}
 
 /// # `PUT /_matrix/federation/v2/send_join/{roomId}/{eventId}`
 ///
@@ -170,7 +190,17 @@ async fn create_join_event(
 	let (shortstatehash, value) = if appended {
 		(shortstatehash, value)
 	} else {
-		stored_join(services, &event_id, &pdu_id, &room_version_id, shortstatehash, value).await
+		let retry = Retry {
+			room_id,
+			joining_user: &joining_user,
+			event_id: &event_id,
+			pdu_id: &pdu_id,
+			room_version: &room_version_id,
+			snapshot: shortstatehash,
+			submitted: value,
+		};
+
+		stored_join(services, retry).await?
 	};
 
 	// MSC3943: Only include heroes when the room has no name and no
@@ -331,30 +361,47 @@ async fn check_join_result(appended: bool, joined: impl Future<Output = Result<b
 /// fails leaves the retry's own snapshot or event in its place, so the response
 /// still goes out; that event is as it was sent, never signed here. A backfilled
 /// join has no recorded state.
+///
+/// The sender names an event's ID in room versions 1 and 2, so the ID can find
+/// another event of the room. Only a join of the same user is served; any other
+/// event is refused.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn stored_join(
 	services: &Services,
-	event_id: &EventId,
-	pdu_id: &RawPduId,
-	room_version: &RoomVersionId,
-	snapshot: ShortStateHash,
-	submitted: CanonicalJsonObject,
-) -> (ShortStateHash, CanonicalJsonObject) {
+	Retry {
+		room_id,
+		joining_user,
+		event_id,
+		pdu_id,
+		room_version,
+		snapshot,
+		submitted,
+	}: Retry<'_>,
+) -> Result<(ShortStateHash, CanonicalJsonObject)> {
 	let before = services
 		.state
 		.pdu_shortstatehash(event_id)
 		.map(|before| before.unwrap_or(snapshot));
 
-	let stored = services
-		.timeline
-		.get_pdu_json_from_id(pdu_id)
-		.map(|stored| {
-			stored
-				.and_then(|stored| signed(services, stored, room_version))
-				.unwrap_or(submitted)
-		});
+	let stored = services.timeline.get_pdu_json_from_id(pdu_id);
 
-	join(before, stored).await
+	let (before, stored) = join(before, stored).await;
+	let is_join = |event: &CanonicalJsonObject| {
+		is_member_event(event, room_id, joining_user, &MembershipState::Join)
+	};
+
+	if stored
+		.as_ref()
+		.is_ok_and(|stored| !is_join(stored))
+	{
+		return Err!(Request(InvalidParam("The event is not this user's join.")));
+	}
+
+	let event = stored
+		.and_then(|stored| signed(services, stored, room_version))
+		.unwrap_or(submitted);
+
+	Ok((before, event))
 }
 
 fn signed(

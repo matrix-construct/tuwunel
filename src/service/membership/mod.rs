@@ -231,7 +231,8 @@ fn template_event(
 /// `membership`.
 ///
 /// A field that is absent or not a string matches nothing.
-fn is_member_event(
+#[must_use]
+pub fn is_member_event(
 	event: &CanonicalJsonObject,
 	room_id: &RoomId,
 	user_id: &UserId,

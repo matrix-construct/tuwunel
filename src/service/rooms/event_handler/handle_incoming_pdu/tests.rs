@@ -1,14 +1,24 @@
 use ruma::{
-	CanonicalJsonObject, RoomId, RoomVersionId, UserId, api::error::ErrorKind, event_id,
-	events::room::member::MembershipState, room_id, serde::Raw, user_id,
+	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
+	api::error::ErrorKind,
+	event_id,
+	events::room::{
+		join_rules::JoinRule, member::MembershipState, message::RoomMessageEventContent,
+	},
+	room_id,
+	serde::Raw,
+	user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json};
 use tuwunel_core::{Result, config::Figment, itertools::Itertools};
+use tuwunel_matrix::pdu::{PduBuilder, into_outgoing_federation};
 
 use crate::{
 	Services,
 	rooms::state_cache::MembershipUpdate,
-	test_utils::{alice, bob, fixture, membership_update, signed, with_field},
+	test_utils::{
+		alice, bob, fixture, leaves, legacy_room, membership_update, receive, signed, with_field,
+	},
 };
 
 /// The entry for events this server built refuses one sent by another server's
@@ -37,6 +47,79 @@ async fn a_local_pdu_from_another_server_is_refused() -> Result {
 	);
 
 	Ok(())
+}
+
+/// An event of a version 1 room is refused under the ID of an event held in
+/// another room.
+///
+/// The sender names the ID there. The second case fails the unlocked reads of
+/// the timeline mapping, so the event passes every other check and the read
+/// under its guard finds the row.
+#[tokio::test]
+async fn an_event_named_as_another_rooms_is_refused() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!legacy:localhost");
+
+	create_room(services, room).await?;
+
+	let held = create_room(services, room_id!("!other:localhost")).await?;
+	let origin = services.globals.server_name();
+
+	for unlocked_reads_fail in [false, true] {
+		if unlocked_reads_fail {
+			services.event_handler.accepted_mapping.fail();
+		}
+
+		let event = message_named(services, room, &held).await?;
+		let refusal = receive(services, origin, room, event)
+			.await
+			.expect_err("the event is refused")
+			.to_string();
+
+		assert!(
+			refusal.ends_with("The event is not in this room."),
+			"{unlocked_reads_fail}: {refusal}"
+		);
+	}
+
+	Ok(())
+}
+
+/// Creates a version 1 room that Alice joined, returning its newest event.
+///
+/// It takes the room's state lock itself, so the caller must not hold it.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn create_room(services: &Services, room: &RoomId) -> Result<OwnedEventId> {
+	let state_lock = services.state.mutex.lock(room).await;
+	let (version, rule) = (RoomVersionId::V1, JoinRule::Invite);
+
+	legacy_room(services, room, &version, alice(), rule, &state_lock).await?;
+
+	Ok(leaves(services, room).await.swap_remove(0))
+}
+
+/// Signs Alice's message to a version 1 room with the ID it is given.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn message_named(
+	services: &Services,
+	room: &RoomId,
+	event_id: &EventId,
+) -> Result<(OwnedEventId, JsonValue)> {
+	let content = RoomMessageEventContent::text_plain("named");
+	let state_lock = services.state.mutex.lock(room).await;
+	let (_, event) = services
+		.timeline
+		.create_hash_and_sign_event(PduBuilder::timeline(&content), alice(), room, &state_lock)
+		.await?;
+
+	let event = into_outgoing_federation(event, &RoomVersionId::V1);
+	let event = with_field(json!(event), "event_id", json!(event_id));
+
+	signed(services, &RoomVersionId::V1, event)
 }
 
 /// An invite stored with a stranger's entry ahead of this server's signed copy

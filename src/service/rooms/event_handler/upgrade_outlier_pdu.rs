@@ -123,7 +123,7 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 	debug_assert_eq!(event_id, incoming_pdu.event_id(), "the evaluation names the event");
 
 	// Skip the PDU if we already have it as a timeline event
-	if let Some(pdu_id) = self.accepted(event_id).await {
+	if let Some(pdu_id) = self.accepted(room_id, event_id).await? {
 		return Ok(Some((pdu_id, false)));
 	}
 
@@ -171,6 +171,8 @@ pub(super) async fn upgrade_outlier_to_timeline_pdu(
 		.timeline
 		.lock_event_and_target(event_id, redacts.as_deref())
 		.await?;
+
+	let placed = self.row_in_room(room_id, placed).await?;
 
 	// A local signer holding the state lock may have appended it meanwhile.
 	if let Some(pdu_id) = placed {
