@@ -1,12 +1,10 @@
 //! Room state rows that do not decode.
 //!
-//! The live state readers slice a state diff without checking its length, decode
-//! the room's state pointer with the typed decoder, and keep a cache of rebuilt
-//! states, so each check reaching an event through a room's state rebuilds it
-//! from storage and reports such a row. The room version route then reads the
-//! create event's accepted copy before its outlier, as the live reader does. A
-//! room whose state is a manifold version is read from the manifold instead, and
-//! a damaged row there is a finding like any other.
+//! The live state readers trust the room's state pointer to decode, and the
+//! checks do not. They report a malformed pointer, a damaged row of the state's
+//! version, and a pointer to a state without a version. The room version route
+//! then reads the create event's accepted copy before its outlier, as the live
+//! reader does.
 
 use futures::{TryFutureExt, future::try_join};
 use ruma::{
@@ -24,7 +22,7 @@ use tuwunel_matrix::PduCount;
 
 use super::{Summary, overlong, seed_room_state, store, walk};
 use crate::{
-	Service, Services,
+	Services,
 	migrations::fresh,
 	rooms::{
 		manifold::key::{MainKey, Position},
@@ -32,12 +30,12 @@ use crate::{
 	},
 	test_utils::{
 		damage, damage_state, fixture, mixed_fixture, mixed_route, pdu_json, set_room_state,
-		with_field, with_state_key,
+		store_unplaced_state, with_field, with_state_key, without_admin_room,
 	},
 };
 
 #[tokio::test]
-async fn checks_report_a_truncated_state_diff() -> Result {
+async fn checks_report_a_state_with_no_version() -> Result {
 	let config = Figment::new().merge(("admin.room.create", false));
 	let Some(fixture) = fixture(config).await? else {
 		return Ok(());
@@ -77,8 +75,36 @@ async fn checks_report_an_overlong_state_pointer() -> Result {
 	let overlong = overlong(shortstatehash);
 
 	services.db["roomid_shortstatehash"].insert(room.as_bytes(), overlong);
-	services.state_compressor.clear_cache().await;
 
+	assert_malformed(services).await
+}
+
+/// A room whose pointer names a handle without a version has damaged state.
+///
+/// The legacy snapshot under the handle is complete and holds Alice's join, so a
+/// check that fell back to it would find nothing wrong.
+#[tokio::test]
+async fn a_pointer_with_no_version_is_damage() -> Result {
+	let Some(fixture) = fixture(without_admin_room()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!room:localhost");
+
+	seed(services, room).await?;
+
+	let unplaced = store_unplaced_state(services, room).await?;
+
+	set_room_state(services, room, unplaced).await;
+
+	let damaged = services
+		.state_accessor
+		.room_state_checked(room)
+		.await
+		.is_ok_and(|state| matches!(state, Mapped::Damaged));
+
+	assert!(damaged, "a state without a version is not damaged");
 	assert_malformed(services).await
 }
 

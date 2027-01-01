@@ -4,9 +4,9 @@
 //! each room's current state says the same. A conduwuit-era bug could leave the
 //! two disagreeing.
 
-use std::{fmt, str::from_utf8, sync::Arc};
+use std::{fmt, str::from_utf8};
 
-use futures::{Stream, TryFutureExt};
+use futures::Stream;
 use ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, events::room::member::MembershipState};
 use tuwunel_core::{
 	Result,
@@ -18,13 +18,13 @@ use tuwunel_database::{KeyBuf, SEP};
 use super::{Check, Report, ScanExt, per_room, tally, undecodable};
 use crate::{
 	Services,
-	rooms::{state_accessor::CheckedState, timeline::Mapped},
+	rooms::{manifold::Version, timeline::Mapped},
 };
 
 type Member = (OwnedRoomId, OwnedUserId);
 
 // A room's current state, resolved once for its members; none when it has none.
-type State = Option<Mapped<Arc<CheckedState>>>;
+type State = Option<Mapped<Version>>;
 
 pub(super) static CHECK: Check = Check {
 	name: "joined-members",
@@ -60,7 +60,8 @@ pub enum Finding {
 	},
 
 	/// A row leading from the room's current state to the member event is
-	/// damaged, the event's timeline mapping included.
+	/// damaged, the event's timeline mapping included, or the room's state
+	/// pointer names a state that has no version.
 	MalformedMapping {
 		/// The room.
 		room_id: OwnedRoomId,
@@ -176,7 +177,6 @@ async fn state(services: &Services, room_id: OwnedRoomId) -> Result<State> {
 	services
 		.state_accessor
 		.room_state_checked(&room_id)
-		.map_ok(|state| state.map(Arc::new))
 		.await
 		.present()
 }

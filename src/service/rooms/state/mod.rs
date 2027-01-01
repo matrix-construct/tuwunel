@@ -1055,12 +1055,11 @@ async fn store_room_version(
 /// the room's state and the create event's timeline mapping untrusted.
 ///
 /// Damage from the room's state pointer to the create event's timeline mapping is
-/// `Mapped::Damaged` where that function panics, fails or reads a prefix, and the
-/// state is rebuilt from storage alone. The accepted copy of the create event is
-/// read before the outlier, as there. Unlike that function, only a read finding
-/// no row or one that does not decode reports no create event, so any other
-/// failure, a database pool failure included, is returned as itself, the accepted
-/// copy's kept over the outlier's.
+/// `Mapped::Damaged` where that function panics, fails or reads a prefix. The
+/// accepted copy of the create event is read before the outlier, as there. Unlike
+/// that function, only a read finding no row or one that does not decode reports
+/// no create event, so any other failure, a database pool failure included, is
+/// returned as itself, the accepted copy's kept over the outlier's.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub(crate) async fn room_version_checked(
