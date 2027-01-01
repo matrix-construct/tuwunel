@@ -807,12 +807,7 @@ pub(crate) async fn added_events(
 		.get_or_create_short_state(state)
 		.await?;
 
-	let added = cells.map(|(cell, shorteventid)| (cell.clone(), Some(shorteventid)));
-
-	services
-		.state
-		.replay_events(added.try_stream())
-		.await
+	services.state.replay_events(cells).await
 }
 
 /// Deletes a state key's reverse mapping.

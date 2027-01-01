@@ -9,9 +9,9 @@
 #[cfg(test)]
 mod tests;
 
-use std::{borrow::Borrow, ops::Deref};
+use std::ops::Deref;
 
-use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, future::ready};
+use futures::{FutureExt, StreamExt, TryFutureExt, TryStreamExt, future::ready};
 use ruma::{
 	RoomId, UInt, UserId,
 	events::{
@@ -102,35 +102,35 @@ pub(crate) struct Joins<'a>(Changes<'a>);
 /// A replay usually changes joined membership for at most one user.
 type Changes<'a> = SmallVec<[(&'a UserId, bool); 1]>;
 
+/// The cells a state change adds, each with its event.
+///
+/// A cell the change removes has no event and is left out.
+pub(crate) fn added_cells(
+	changes: &[Change],
+) -> impl Iterator<Item = (&TypeStateKey, ShortEventId)> + Send {
+	changes
+		.iter()
+		.filter_map(|(key, shorteventid)| shorteventid.map(|shorteventid| (key, shorteventid)))
+}
+
 /// Reads the member events among the cells a state change adds.
 ///
-/// A cell the change removes is not read. A readable event supplies its own
-/// type. When the event read fails, the cell is skipped only if its key names a
-/// non-member event type.
+/// A readable event supplies its own type. When the event read fails, the cell
+/// is skipped only if its key names a non-member event type.
 ///
 /// # Errors
 ///
-/// Returns the stream's first error, or the first failed read of an event whose
-/// cell's key names a member, so the replay cannot be complete.
+/// Returns the first failed read of an event whose cell's key names a member, so
+/// the replay cannot be complete.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip_all)]
-pub(crate) async fn replay_events<Cells, Cell>(&self, changes: Cells) -> Result<Events>
+pub(crate) async fn replay_events<'a, Cells>(&self, added: Cells) -> Result<Events>
 where
-	Cells: Stream<Item = Result<Cell>> + Send,
-	Cell: Borrow<Change> + Send,
+	Cells: Iterator<Item = (&'a TypeStateKey, ShortEventId)> + Send,
 {
-	let named = |cell: Cell| {
-		let shorteventid = cell.borrow().1;
-
-		shorteventid.map(|shorteventid| (cell, shorteventid))
-	};
-
-	let events: Vec<_> = changes
-		.ready_try_filter_map(|cell| Ok(named(cell)))
-		.broad_and_then(async |(cell, shorteventid)| {
-			self.cell_event(&cell.borrow().0, shorteventid)
-				.await
-		})
+	let events: Vec<_> = added
+		.try_stream()
+		.broad_and_then(|(key, shorteventid)| self.cell_event(key, shorteventid))
 		.ready_try_filter_map(|pdu| {
 			Ok(pdu.filter(|pdu| *pdu.kind() == TimelineEventType::RoomMember))
 		})

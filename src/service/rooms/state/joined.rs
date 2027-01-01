@@ -5,11 +5,11 @@
 //! the join.
 
 use ruma::{OwnedEventId, events::StateEventType};
-use tuwunel_core::{Result, implement, utils::IterStream};
+use tuwunel_core::{Result, implement};
 use tuwunel_database::Txn;
 use tuwunel_matrix::{Event, PduEvent, room::state::resolution::StateMap};
 
-use super::{Events, RoomMutexGuard, Service, StagedState};
+use super::{Events, RoomMutexGuard, Service, StagedState, added_cells};
 use crate::rooms::{
 	manifold::{Chained, Handles, Prepared, Staged},
 	short::ShortEventId,
@@ -50,8 +50,9 @@ pub(crate) async fn prepare_joined_state(
 	let room_id = pdu.room_id();
 	let cells = short.get_or_create_short_state(state).await?;
 	let first = manifold.prepare_full(room_id, cells).await?;
-	let added = first.changes().iter().try_stream();
-	let events = self.replay_events(added).await?;
+	let events = self
+		.replay_events(added_cells(first.changes()))
+		.await?;
 	let shorteventid = short
 		.get_or_create_shorteventid(pdu.event_id())
 		.await?;

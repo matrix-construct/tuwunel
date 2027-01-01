@@ -24,12 +24,12 @@ use tokio::time::timeout;
 use tuwunel_core::{
 	Result,
 	config::Figment,
-	utils::{BoolExt, IterStream, future::pending_after, u64_from_bytes},
+	utils::{BoolExt, future::pending_after, u64_from_bytes},
 };
 use tuwunel_database::{keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::{EventTypeExt, PduCount, TypeStateKey, room::state::resolution::StateMap};
 
-use super::Events;
+use super::{Events, added_cells};
 use crate::{
 	Services,
 	rooms::{
@@ -605,7 +605,7 @@ async fn a_member_event_under_another_cell_replays() -> Result {
 	let changes = [(topic, Some(joined))];
 	let events = services
 		.state
-		.replay_events(changes.iter().try_stream())
+		.replay_events(added_cells(&changes))
 		.await?;
 
 	let expected = member_event(alice(), "join")?;
@@ -631,7 +631,7 @@ async fn a_removed_member_cell_replays_nothing() -> Result {
 	let replayed = async |changes: &[Change]| {
 		services
 			.state
-			.replay_events(changes.iter().try_stream())
+			.replay_events(added_cells(changes))
 			.await
 			.expect("the removed cell is not read")
 	};

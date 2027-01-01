@@ -24,7 +24,7 @@ use super::{
 use crate::rooms::{
 	manifold::{Before, Derived},
 	short::{ShortEventId, ShortStateHash},
-	state::{Events, RoomMutexGuard},
+	state::{Events, RoomMutexGuard, added_cells},
 	timeline::{IncomingState, StateAfter},
 };
 
@@ -247,14 +247,14 @@ async fn resolve_and_prepare_state_after(
 		},
 	};
 
-	let added = after.state.changes();
+	let changes = after.state.changes();
 
-	debug!(changed = added.len(), "Preparing new room state.");
+	debug!(changed = changes.len(), "Preparing new room state.");
 
 	let added_members = self
 		.services
 		.state
-		.replay_events(added.iter().try_stream())
+		.replay_events(added_cells(changes))
 		.await?;
 
 	Ok((after, added_members))

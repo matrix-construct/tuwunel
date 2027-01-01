@@ -38,7 +38,7 @@ pub use prune::{PruneSummary, Trigger};
 ///
 /// The federation path prepares a replay with the room's next state and stages
 /// it in the accepted event's write.
-pub(crate) use replay::{Events, Joins, Replay, StagedReplay};
+pub(crate) use replay::{Events, Joins, Replay, StagedReplay, added_cells};
 use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, UserId,
 	events::{AnyStrippedStateEvent, StateEventType, TimelineEventType},
@@ -246,8 +246,9 @@ pub async fn force_state<'a>(
 		.await?;
 
 	let state = manifold.prepare_full(room_id, cells).await?;
-	let added = state.changes().iter().try_stream();
-	let events = self.replay_events(added).await?;
+	let events = self
+		.replay_events(added_cells(state.changes()))
+		.await?;
 	let replay = self
 		.prepare_replay(room_id, &events, None)
 		.await?;
