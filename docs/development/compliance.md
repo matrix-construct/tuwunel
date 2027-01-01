@@ -38,3 +38,10 @@ Complement-based application service acceptance tests.
 The [Synapse Admin API status page](compliance/synapse-admin.md) lists every
 `/_synapse/admin` endpoint and whether Tuwunel serves it, so administration
 dashboards and moderation bots know what to expect.
+
+## [Synapse Comparison](compliance/spec/vs-synapse.md)
+
+The [Synapse comparison page](compliance/spec/vs-synapse.md) compares Tuwunel
+and Synapse against Matrix v1.20. Each API endpoint, event type and section of
+the specification that asks something of a homeserver gets a row with both
+servers' scores. We scored both from their source code, by the same rules.
