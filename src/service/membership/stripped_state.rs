@@ -15,7 +15,7 @@ use ruma::{
 	signatures::VerificationError,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue as RawJsonValue;
+use serde_json::{Value as JsonValue, value::RawValue as RawJsonValue};
 use tuwunel_core::{
 	Error, Result, implement,
 	utils::{
@@ -226,8 +226,9 @@ fn is_legacy(state: &RawStrippedState) -> bool { matches!(state, RawStrippedStat
 /// pruning a legacy entry to the same four keys.
 ///
 /// Both forms require a `content` object. A full PDU's content must decode
-/// as canonical JSON before formatting. A legacy entry also requires a user
-/// ID as `sender` and strings for `state_key` and `type`.
+/// as canonical JSON before formatting, and it names other events by ID alone.
+/// A legacy entry also requires a user ID as `sender` and strings for
+/// `state_key` and `type`.
 #[expect(
 	deprecated,
 	reason = "Matrix 1.16 still permits receiving the legacy stripped variant for backwards \
@@ -245,7 +246,9 @@ pub fn into_client_stripped(
 			.filter(Pruned::in_schema)
 			.and_then(|pruned| raw_as(&pruned).ok()),
 		| RawStrippedState::Pdu(raw) => {
-			let mut event: JsonObject = serde_json::from_str(raw.get()).ok()?;
+			let mut event: JsonObject = serde_json::from_str(raw.get())
+				.ok()
+				.filter(|event| !names_others_in_pairs(event))?;
 
 			// PduEvent requires event_id and room_id; a v12 create PDU federates
 			// with neither, and to_format() drops both from the stripped shape.
@@ -260,6 +263,18 @@ pub fn into_client_stripped(
 			Some(pdu.to_format())
 		},
 	}
+}
+
+/// Whether an event names another with its hashes, as room versions 1 and 2 do.
+///
+/// `PduEvent` reads that form in any room version, and neither of those two is
+/// supported here.
+fn names_others_in_pairs(event: &JsonObject) -> bool {
+	["prev_events", "auth_events"]
+		.into_iter()
+		.filter_map(|field| event.get(field)?.as_array())
+		.flatten()
+		.any(JsonValue::is_array)
 }
 
 impl Pruned<'_> {
@@ -677,6 +692,25 @@ mod tests {
 		assert!(!serves_create(room_id, &unqualified), "a sender that is not a user ID");
 		assert!(!serves_create(room_id, &incomplete), "a PDU missing its event fields");
 		assert!(!serves_create(room_id, &other), "not a create");
+	}
+
+	#[test]
+	fn a_full_event_naming_others_in_pairs_drops() {
+		let room_id = room_id!("!room:example.org");
+		let sender = user_id!("@creator:example.org");
+		let event_id = event_id!("$create:example.org");
+		let kind = StateEventType::RoomCreate;
+		let create = with_state_key(pdu_json(event_id, room_id, sender, &kind, &json!({})), "");
+
+		for field in ["prev_events", "auth_events"] {
+			let naming = |reference| pdu(&with_field(create.clone(), field, json!([reference])));
+			let bare = naming(json!(event_id));
+			let paired = naming(json!([event_id, { "sha256": "hash" }]));
+
+			assert!(serves_create(room_id, &bare), "{field}");
+			assert!(client(&paired).is_none(), "{field}");
+			assert!(!serves_create(room_id, &paired), "{field}");
+		}
 	}
 
 	#[test]
