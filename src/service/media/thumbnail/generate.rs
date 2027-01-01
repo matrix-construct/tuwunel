@@ -17,7 +17,11 @@ use tuwunel_core::{Err, Error, Result, debug_warn, err, implement, utils::BoolEx
 #[cfg(test)]
 use super::tests::caller_after_animation;
 use super::{
-	super::{Media, data::Metadata, video::Reason},
+	super::{
+		Media,
+		data::{Metadata, file_key},
+		video::Reason,
+	},
 	Animate, Dim,
 	request::{into_media, unsupported},
 	sniff::{Sequence, sequence},
@@ -332,16 +336,13 @@ pub(super) async fn store_encoded(
 	filename: &str,
 ) -> Result<Media> {
 	let media = encoded(content, content_type, filename);
-	let key = self.db.create_file_metadata(
-		mxc,
-		None,
-		dim,
-		media.content_disposition.as_ref(),
-		media.content_type.as_deref(),
-	)?;
+	let key =
+		file_key(mxc, dim, media.content_disposition.as_ref(), media.content_type.as_deref())?;
 
 	self.create_media_file(&key, &media.content)
 		.await?;
+
+	self.db.create_file_metadata(mxc, None, &key);
 
 	Ok(media)
 }

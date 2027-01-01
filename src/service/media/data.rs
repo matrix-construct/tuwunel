@@ -86,20 +86,14 @@ impl Data {
 		}
 	}
 
-	pub(super) fn create_file_metadata(
-		&self,
-		mxc: &Mxc<'_>,
-		user: Option<&UserId>,
-		dim: &Dim,
-		content_disposition: Option<&ContentDisposition>,
-		content_type: Option<&str>,
-	) -> Result<Vec<u8>> {
-		let dim: &[u32] = &[dim.width, dim.height];
-		let key = (mxc, dim, content_disposition, content_type);
-		let key = serialize_key(key)?;
+	/// Writes the row a stored file is found by.
+	///
+	/// A read that finds the row expects the file, so it is written only once the
+	/// file is stored.
+	pub(super) fn create_file_metadata(&self, mxc: &Mxc<'_>, user: Option<&UserId>, key: &[u8]) {
 		let mut txn = self.db.txn();
 
-		txn.insert_raw(&self.mediaid_file, &key, []);
+		txn.insert_raw(&self.mediaid_file, key, []);
 		if let Some(user) = user {
 			let key = (mxc, user);
 
@@ -107,8 +101,6 @@ impl Data {
 		}
 
 		txn.execute();
-
-		Ok(key.to_vec())
 	}
 
 	/// Insert a pending MXC URI into the database
@@ -421,6 +413,18 @@ impl Data {
 			.ignore_err()
 			.map(|(mxc, user): (&str, &UserId)| (mxc.into(), user.to_owned()))
 	}
+}
+
+/// The `mediaid_file` key of a file, whose hash names the file in storage.
+pub(super) fn file_key(
+	mxc: &Mxc<'_>,
+	dim: &Dim,
+	content_disposition: Option<&ContentDisposition>,
+	content_type: Option<&str>,
+) -> Result<Vec<u8>> {
+	let dim: &[u32] = &[dim.width, dim.height];
+
+	serialize_key((mxc, dim, content_disposition, content_type)).map(|key| key.to_vec())
 }
 
 /// The MXC URI at the head of a `mediaid_file` key.

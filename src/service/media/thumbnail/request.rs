@@ -18,7 +18,10 @@ use super::{
 	generate::{picture_dim, undecoded},
 };
 use super::{
-	super::{Media, data::Metadata},
+	super::{
+		Media,
+		data::{Metadata, file_key},
+	},
 	Animate, Dim,
 	sniff::{Sequence, sequence},
 };
@@ -26,8 +29,8 @@ use super::{
 impl super::super::Service {
 	/// Uploads or replaces a file thumbnail.
 	///
-	/// Metadata is written first, then the supplied bytes replace the stored
-	/// media body for the requested dimensions.
+	/// The supplied bytes replace the stored media body for the requested
+	/// dimensions before metadata is written.
 	#[tracing::instrument(
 		level = "debug",
 		ret(level = "debug")
@@ -41,12 +44,10 @@ impl super::super::Service {
 		dim: &Dim,
 		file: &[u8],
 	) -> Result {
-		let key =
-			self.db
-				.create_file_metadata(mxc, None, dim, content_disposition, content_type)?;
+		let key = file_key(mxc, dim, content_disposition, content_type)?;
 
-		// TODO: Remove dangling metadata when file creation fails.
 		self.create_media_file(&key, file).await?;
+		self.db.create_file_metadata(mxc, None, &key);
 
 		Ok(())
 	}

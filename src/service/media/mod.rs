@@ -50,7 +50,7 @@ pub use self::{
 	thumbnail::{Animate, Dim},
 };
 use self::{
-	data::{Data, key_mxc},
+	data::{Data, file_key, key_mxc},
 	preview::Agent,
 	remote::Fetch,
 	thumbnail::animates,
@@ -311,18 +311,12 @@ impl Service {
 		file: &[u8],
 	) -> Result<bool> {
 		// Width, Height = 0 if it's not a thumbnail
-		let key = self.db.create_file_metadata(
-			mxc,
-			user,
-			&Dim::default(),
-			content_disposition,
-			content_type,
-		)?;
+		let key = file_key(mxc, &Dim::default(), content_disposition, content_type)?;
 
-		//TODO: Dangling metadata in database if creation fails
-		self.create_media_file(&key, file)
-			.map_ok(|()| animates(file))
-			.await
+		self.create_media_file(&key, file).await?;
+		self.db.create_file_metadata(mxc, user, &key);
+
+		Ok(animates(file))
 	}
 
 	/// Deletes a file in the database and from the media directory via an MXC
@@ -571,22 +565,14 @@ impl Service {
 
 		// promote through the ordinary upload path so real file metadata makes
 		// every later download and thumbnail a normal-media hit
-		if let Err(e) = self
-			.create(
-				mxc,
-				None,
-				media.content_disposition.as_ref(),
-				media.content_type.as_deref(),
-				&media.content,
-			)
-			.await
-		{
-			// a failed promotion leaves metadata without bytes, masking the lazy
-			// fallback on every later read; drop it so the next read retries
-			self.db.delete_file_mxc(mxc).await;
-
-			return Err(e);
-		}
+		self.create(
+			mxc,
+			None,
+			media.content_disposition.as_ref(),
+			media.content_type.as_deref(),
+			&media.content,
+		)
+		.await?;
 
 		let mut txn = self.services.db.txn();
 
