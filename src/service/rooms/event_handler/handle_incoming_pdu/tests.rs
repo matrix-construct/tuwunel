@@ -2,8 +2,9 @@ use ruma::{
 	CanonicalJsonObject, EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
 	api::error::ErrorKind,
 	event_id,
-	events::room::{
-		join_rules::JoinRule, member::MembershipState, message::RoomMessageEventContent,
+	events::{
+		StateEventType,
+		room::{join_rules::JoinRule, member::MembershipState, message::RoomMessageEventContent},
 	},
 	room_id,
 	serde::Raw,
@@ -17,7 +18,8 @@ use crate::{
 	Services,
 	rooms::state_cache::MembershipUpdate,
 	test_utils::{
-		alice, bob, fixture, leaves, legacy_room, membership_update, receive, signed, with_field,
+		Crash, alice, bob, crash_at_write, fixture, invite_only, leaves, legacy_room, membership,
+		membership_update, phased_fixture, receive, signed, with_field,
 	},
 };
 
@@ -122,6 +124,33 @@ async fn message_named(
 	signed(services, &RoomVersionId::V1, event)
 }
 
+/// With `rocksdb.fsync_local_events`, an invite this server built for a user on
+/// another server is out of the process before anything hears of it.
+#[tokio::test]
+async fn a_synced_remote_invite_outlives_a_crash_at_its_write() -> Result {
+	let synced = |_| Figment::new().merge(("rocksdb.fsync_local_events", true));
+	let Some((phase, fixture)) = phased_fixture(2, synced).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!inviting:localhost");
+	let invitee = user_id!("@invitee:remote.example");
+
+	if phase == 0 {
+		return crash_inviting(services, room, invitee).await;
+	}
+
+	let invited = services
+		.state_accessor
+		.room_state_get_id(room, &StateEventType::RoomMember, invitee.as_str())
+		.await;
+
+	assert!(invited.is_ok(), "the invite survives the restart: {invited:?}");
+
+	Ok(())
+}
+
 /// An invite stored with a stranger's entry ahead of this server's signed copy
 /// is withdrawn by its inviter, not by the stranger.
 ///
@@ -167,6 +196,34 @@ async fn a_legacy_invite_is_rescinded_by_its_inviter_alone() -> Result {
 	assert_eq!(honoured, Some(MembershipState::Leave));
 
 	Ok(())
+}
+
+/// Builds an invite-only room and ends the process at the write of its
+/// creator's invite of `invitee`, as it returns from the invitee's server.
+async fn crash_inviting(services: &Services, room: &RoomId, invitee: &UserId) -> Result {
+	let creator = user_id!("@creator:localhost");
+	let invite = membership(invitee, MembershipState::Invite);
+	let state_lock = services.state.mutex.lock(room).await;
+
+	invite_only(services, room, creator, &state_lock).await?;
+
+	let (pdu, event) = services
+		.timeline
+		.create_hash_and_sign_event(invite, creator, room, &state_lock)
+		.await?;
+
+	drop(state_lock);
+
+	let event = into_outgoing_federation(event, &RoomVersionId::V11);
+	let accepted = async move {
+		services
+			.event_handler
+			.handle_local_pdu(room, &pdu.event_id, event, None)
+			.await
+			.map(drop)
+	};
+
+	crash_at_write(services, &[("eventid_pduid", "")], Crash::Before, accepted).await
 }
 
 /// Pushes the sender's kick of a user, returning the user's membership after it.

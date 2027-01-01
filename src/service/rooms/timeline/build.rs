@@ -826,7 +826,7 @@ pub(super) fn already_placed(
 		.staging(None)
 		.federation_in(answered, pdu_id, Audience::RoomAndTarget);
 
-	txn.execute();
+	self.commit_local(txn);
 	drop(staging);
 
 	Ok(event_id.to_owned())

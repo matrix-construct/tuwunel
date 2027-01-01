@@ -387,6 +387,7 @@ where
 {
 	// Coalesce database writes for the remainder of this scope.
 	let _cork = self.db.db.cork_and_flush();
+	let local = self.services.globals.user_is_local(pdu.sender());
 
 	let shortroomid = self
 		.services
@@ -540,7 +541,11 @@ where
 		| None => txn,
 	};
 
-	txn.execute();
+	if local {
+		self.commit_local(txn);
+	} else {
+		txn.execute();
+	}
 
 	// In the commit's poll, the count unretired, so no wake precedes its row and
 	// every email wake's frontier stays below the event's notification.
@@ -602,6 +607,19 @@ where
 	}
 
 	Ok(pdu_id)
+}
+
+/// Commits the write a local user's event is answered from.
+///
+/// With `rocksdb.fsync_local_events` the write is on disk before anything sees
+/// the event.
+#[implement(super::Service)]
+pub(super) fn commit_local(&self, txn: Txn) {
+	if self.services.config.rocksdb.fsync_local_events {
+		txn.execute_sync();
+	} else {
+		txn.execute();
+	}
 }
 
 /// Fill a state event's `unsigned` from the event it replaced, and find the
