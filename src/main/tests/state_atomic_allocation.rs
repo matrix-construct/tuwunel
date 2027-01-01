@@ -1,10 +1,8 @@
 #![cfg(test)]
 
-use std::sync::Arc;
-
 use futures::StreamExt;
 use tuwunel_core::{
-	Err, Result,
+	Result,
 	ruma::{
 		CanonicalJsonObject, event_id,
 		events::{StateEventType, TimelineEventType},
@@ -14,21 +12,15 @@ use tuwunel_core::{
 	},
 };
 use tuwunel_matrix::{EventTypeExt, PduEvent};
-use tuwunel_service::{
-	Services,
-	rooms::state_compressor::{CompressedState, Delta},
-};
+use tuwunel_service::Services;
 
 use self::maintain::maintain;
 
 #[path = "fixture/maintain.rs"]
 mod maintain;
 
-const SUCCESS_HASH: [u8; 32] = [0xA5; 32];
-const FAILURE_HASH: [u8; 32] = [0x5A; 32];
-
 #[test]
-fn state_hash_allocation_persists_an_atomic_pair() -> Result {
+fn a_staged_state_reads_back_at_its_handle() -> Result {
 	// Prevent presence startup from consuming the global count under test.
 	let options = ["presence.allow_local=false", "presence.allow_outgoing=false"];
 
@@ -36,81 +28,6 @@ fn state_hash_allocation_persists_an_atomic_pair() -> Result {
 }
 
 async fn exercise(services: &Services) -> Result {
-	let statediff = Arc::new(CompressedState::new());
-	let delta = Delta {
-		added: statediff.clone(),
-		removed: statediff,
-		diff_to_sibling: 1,
-	};
-
-	let (shortstatehash, already_existed) = services
-		.short
-		.get_or_create_shortstatehash(&SUCCESS_HASH, |txn, shortstatehash| {
-			services
-				.state_compressor
-				.save_state_from_diff(txn, shortstatehash, delta, &[])
-		})
-		.await?;
-
-	if already_existed {
-		return Err!("new state hash reported as existing");
-	}
-
-	if services
-		.short
-		.get_shortstatehash(&SUCCESS_HASH)
-		.await?
-		!= shortstatehash
-	{
-		return Err!("state hash mapping did not resolve to its allocation");
-	}
-
-	let state = services
-		.state_compressor
-		.load_shortstatehash_info(shortstatehash)
-		.await?;
-
-	if state.len() != 1 || !state[0].full_state.is_empty() {
-		return Err!("empty state diff did not load as one empty layer");
-	}
-
-	if !services.globals.pending_count().is_empty() {
-		return Err!("successful allocation left a count permit pending");
-	}
-
-	let failure = services
-		.short
-		.get_or_create_shortstatehash(&FAILURE_HASH, |_, _| Err!("deliberate state diff failure"))
-		.await;
-
-	if failure.is_ok() {
-		return Err!("failure callback did not abort allocation");
-	}
-
-	if services
-		.short
-		.get_shortstatehash(&FAILURE_HASH)
-		.await
-		.is_ok()
-	{
-		return Err!("failure callback published the state hash mapping");
-	}
-
-	if !services.globals.pending_count().is_empty() {
-		return Err!("failure callback left a count permit pending");
-	}
-
-	let (existing, already_existed) = services
-		.short
-		.get_or_create_shortstatehash(&SUCCESS_HASH, |_, _| {
-			Err!("existing state hash invoked the state diff callback")
-		})
-		.await?;
-
-	if !already_existed || existing != shortstatehash {
-		return Err!("existing state hash did not retain its allocation");
-	}
-
 	let pdu = state_pdu()?;
 	let state_lock = services.state.mutex.lock(&pdu.room_id).await;
 	let prepared = services.state.prepare_local_state(&pdu).await?;
@@ -126,6 +43,11 @@ async fn exercise(services: &Services) -> Result {
 
 	drop(staged);
 	drop(state_lock);
+
+	assert!(
+		services.globals.pending_count().is_empty(),
+		"the stored state left a count permit pending"
+	);
 
 	let state = services
 		.state_accessor

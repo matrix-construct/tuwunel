@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use futures::{StreamExt, TryFutureExt, TryStreamExt};
+use futures::TryFutureExt;
 use ruma::events::StateEventType;
 use tokio::time::timeout;
-use tuwunel_core::{Result, itertools::Itertools, utils::IterStream};
+use tuwunel_core::{Result, itertools::Itertools};
 use tuwunel_matrix::TypeStateKey;
 
 use super::{
@@ -35,7 +35,7 @@ const CELLS: [(u64, &str, &str); 6] = [
 type Read = Layer<(Option<u64>, Entries, Entries)>;
 
 // A snapshot as a case compares it: its handle, its cells and what it left out.
-type State = (u64, Option<Cells>, u64);
+pub(super) type State = (u64, Option<Cells>, u64);
 
 #[tokio::test]
 async fn layers_tell_found_missing_and_malformed() -> Result {
@@ -86,7 +86,7 @@ async fn layers_tell_found_missing_and_malformed() -> Result {
 }
 
 #[tokio::test]
-async fn the_dictionary_names_cells_as_todays_reader() -> Result {
+async fn the_dictionary_names_cells_by_their_short_keys() -> Result {
 	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
@@ -108,18 +108,11 @@ async fn the_dictionary_names_cells_as_todays_reader() -> Result {
 
 	let legacy = Legacy::open(services).await?;
 
-	for (short, ..) in cells {
-		let today = services
-			.short
-			.get_statekey_from_short(short)
-			.await
-			.ok();
-
-		assert!(today.is_some(), "today's reader names short key {short}");
+	for (short, kind, key) in cells {
 		assert_eq!(
 			legacy.dictionary.cell(short),
-			today,
-			"short key {short} names the cell today's reader names",
+			Some(cell(kind, key)),
+			"short key {short} names its cell",
 		);
 	}
 
@@ -178,7 +171,7 @@ async fn open_reads_the_legacy_columns() -> Result {
 }
 
 #[tokio::test]
-async fn full_states_read_as_the_compressor_does() -> Result {
+async fn full_states_read_as_their_layers_say() -> Result {
 	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
@@ -191,6 +184,7 @@ async fn full_states_read_as_the_compressor_does() -> Result {
 	blob(db, 71, Some(70), &[(4, 714)].into(), &[(1, 701)].into());
 	blob(db, 72, Some(71), &[(5, 725)].into(), &[(5, 725)].into());
 
+	let root: Entries = [(1, 701), (2, 702), (3, 703)].into();
 	let base: Entries = [(2, 702), (3, 703), (4, 714)].into();
 	let chain: [Entries; 6] = [
 		[(1, 731), (2, 702), (3, 703), (4, 714)].into(),
@@ -213,24 +207,22 @@ async fn full_states_read_as_the_compressor_does() -> Result {
 
 	let legacy = Legacy::open(services).await?;
 	let descendants = handles
-		.take(chain.len())
-		.map(|handle| (handle, "a chain of six layers"));
+		.zip(&chain)
+		.map(|(handle, written)| (handle, written, "a chain of six layers"));
 
 	let cases = [
-		(70, "a root, its removals ignored"),
-		(71, "a child"),
-		(72, "a layer adding and removing one entry"),
+		(70, &root, "a root, its removals ignored"),
+		(71, &base, "a child"),
+		(72, &base, "a layer adding and removing one entry"),
 	]
 	.into_iter()
 	.chain(descendants);
 
-	for (handle, case) in cases {
-		let today = today(services, handle).await?;
-
+	for (handle, written, case) in cases {
 		assert_eq!(
 			state(&legacy, handle).await,
-			Ok((handle, Some(today), 0)),
-			"{case} at {handle} reads as the compressor reads it",
+			Ok((handle, Some(named(&CELLS, written)), 0)),
+			"{case} at {handle} reads as its layers say",
 		);
 	}
 
@@ -417,15 +409,15 @@ where
 		.collect()
 }
 
-fn intern(services: &Services, cells: &[(u64, &str, &str)]) {
+pub(super) fn intern(services: &Services, cells: &[(u64, &str, &str)]) {
 	for &(short, kind, key) in cells {
 		state_key(&services.db, short, kind, key);
 	}
 }
 
-fn cell(kind: &str, key: &str) -> TypeStateKey { (kind.into(), key.into()) }
+pub(super) fn cell(kind: &str, key: &str) -> TypeStateKey { (kind.into(), key.into()) }
 
-async fn state(legacy: &Legacy, handle: u64) -> Result<State, String> {
+pub(super) async fn state(legacy: &Legacy, handle: u64) -> Result<State, String> {
 	let snapshot = legacy
 		.full_state(handle)
 		.map_ok(|snapshot| (snapshot.handle, snapshot.state, snapshot.dropped))
@@ -434,37 +426,21 @@ async fn state(legacy: &Legacy, handle: u64) -> Result<State, String> {
 	text(snapshot)
 }
 
-// The legacy compressor gives the expected state, filed in stored cell order.
-async fn today(services: &Services, handle: u64) -> Result<Cells> {
-	let frames = services
-		.state_compressor
-		.load_shortstatehash_info(handle)
-		.await?;
+/// Names a full state's entries by `cells`, the cells its short keys stand for.
+///
+/// The entries come in the order a snapshot reads them. Every short key must name
+/// a cell.
+pub(super) fn named(cells: &[(u64, &str, &str)], state: &Entries) -> Cells {
+	let named = |short: u64| {
+		cells
+			.iter()
+			.find_map(|&(other, kind, key)| other.eq(&short).then(|| cell(kind, key)))
+			.expect("every short key of the state is interned")
+	};
 
-	let state = frames
-		.last()
-		.map(|frame| frame.full_state.clone())
-		.unwrap_or_default();
-
-	let cells: Cells = state
+	state
 		.iter()
-		.copied()
-		.map(parse_compressed_state_event)
-		.stream()
-		.then(async |(short, event)| {
-			services
-				.short
-				.get_statekey_from_short(short)
-				.map_ok(|cell| (cell, event))
-				.await
-		})
-		.try_collect()
-		.await?;
-
-	let sorted = cells
-		.into_iter()
+		.map(|&(short, event)| (named(short), event))
 		.sorted_by(|(cell, _), (next, _)| encoded_cmp(cell, next))
-		.collect();
-
-	Ok(sorted)
+		.collect()
 }

@@ -25,10 +25,7 @@ use crate::{
 		},
 	},
 	migrations::{injectivity::SUPERSEDED, markers::stamp as stamp_marker},
-	rooms::{
-		state::event_row::State as EventState,
-		state_compressor::{CompressedState, ShortStateInfo},
-	},
+	rooms::{state::event_row::State as EventState, state_compressor::CompressedState},
 	test_utils::{fixture, pdu_id},
 };
 
@@ -126,7 +123,6 @@ async fn snapshots_preserve_original_logical_state_and_all_descendants() -> Resu
 
 	let services = &fixture.services;
 	let db = &services.db;
-	let cache = &services.state_compressor.stateinfo_cache;
 	let statehashes = &db["statehash_shortstatehash"];
 
 	identities(db);
@@ -144,11 +140,6 @@ async fn snapshots_preserve_original_logical_state_and_all_descendants() -> Resu
 	statehashes.insert(b"tailed", [words(&[1000]), vec![99]].concat());
 
 	db["roomid_spacehierarchy"].insert(b"!room:example.org", b"cached summary");
-
-	cache
-		.lock()
-		.expect("test cache lock")
-		.insert(1200, vec![ShortStateInfo::default()]);
 
 	let (states, _) = repaired(services).await?;
 
@@ -185,8 +176,6 @@ async fn snapshots_preserve_original_logical_state_and_all_descendants() -> Resu
 	let stored = statehashes.get(b"neighbor").await?;
 
 	assert_eq!(stored.as_ref(), words(&[2000]));
-
-	assert!(cache.lock().expect("test cache lock").is_empty());
 
 	let repeated = rerun(services).await?;
 

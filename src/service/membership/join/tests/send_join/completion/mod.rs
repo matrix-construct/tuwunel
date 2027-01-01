@@ -404,20 +404,6 @@ async fn a_joiner_the_response_names_takes_one_transition_in_her_write() -> Resu
 	let control = room_id!("!control:localhost");
 	let (invite, topic) = (json!({ "membership": "invite" }), json!({ "topic": "control" }));
 
-	// Ahead of every join, so none takes a count for a state key.
-	for (event_type, state_key) in [
-		(StateEventType::RoomCreate, ""),
-		(StateEventType::RoomJoinRules, ""),
-		(StateEventType::RoomTopic, ""),
-		(StateEventType::RoomMember, bob().as_str()),
-		(StateEventType::RoomMember, alice.as_str()),
-	] {
-		services
-			.short
-			.get_or_create_shortstatekey(&event_type, state_key)
-			.await?;
-	}
-
 	let invite_of = |[create, join, _]: &[Event; 3]| {
 		state_event(services, invited, StateEvent {
 			kind: "m.room.member",

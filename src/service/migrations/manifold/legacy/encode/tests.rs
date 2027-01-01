@@ -1,21 +1,22 @@
 use futures::{FutureExt, TryFutureExt};
-use ruma::{
-	EventId, OwnedEventId, OwnedRoomId, event_id, events::StateEventType, owned_room_id, room_id,
-};
+use ruma::{EventId, OwnedEventId, OwnedRoomId, event_id, owned_room_id, room_id};
 use serde::Deserialize;
 use serde_json::json;
 use tuwunel_core::Result;
 use tuwunel_database::{Cbor, deserialize_from_slice};
-use tuwunel_matrix::StateKey;
 
 use super::{
+	super::{
+		Layer as Stored, Legacy,
+		tests::{cell, intern, named, state as read},
+	},
 	Entries, advance, blob, connection, digest, event, event_row, memo, pointer, shortroomid,
-	snapshot, state_key,
+	snapshot,
 };
 use crate::{
 	Services,
 	migrations::manifold::tests::config,
-	rooms::{state_compressor::parse_compressed_state_event, timeline::Mapped},
+	rooms::timeline::Mapped,
 	sync::Connection,
 	test_utils::{fixture, text},
 };
@@ -33,7 +34,7 @@ struct Located {
 }
 
 #[tokio::test]
-async fn blobs_read_back_through_the_compressor() -> Result {
+async fn blobs_read_back_through_the_legacy_reader() -> Result {
 	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};
@@ -47,9 +48,7 @@ async fn blobs_read_back_through_the_compressor() -> Result {
 		(4, "m.room.member", "@a:x"),
 	];
 
-	for (short, kind, key) in cells {
-		state_key(db, short, kind, key);
-	}
+	intern(services, &cells);
 
 	let history: [Layer; 7] = [
 		(10, None, [(1, 101), (2, 102), (3, 103)].into()),
@@ -67,11 +66,13 @@ async fn blobs_read_back_through_the_compressor() -> Result {
 		snapshot(db, *handle, parent, state);
 	}
 
+	let legacy = Legacy::open(services).await?;
+
 	for (handle, _, state) in &history {
 		assert_eq!(
-			loaded(services, *handle).await,
-			Ok(state.clone()),
-			"snapshot {handle} reads back through the compressor as written",
+			read(&legacy, *handle).await,
+			Ok((*handle, Some(named(&cells, state)), 0)),
+			"snapshot {handle} reads back as written, no entry left out",
 		);
 	}
 
@@ -120,28 +121,27 @@ async fn dictionaries_read_both_ways() -> Result {
 	};
 
 	let services = &fixture.services;
-	let cells = [(1, StateEventType::RoomCreate, ""), (2, StateEventType::RoomMember, "@a:x")];
+	let cells = [(1, "m.room.create", ""), (2, "m.room.member", "@a:x")];
 
-	for (short, kind, key) in &cells {
-		state_key(&services.db, *short, &kind.to_cow_str(), key);
-	}
+	intern(services, &cells);
+
+	let legacy = Legacy::open(services).await?;
 
 	for (short, kind, key) in cells {
-		let forward = services.short.get_shortstatekey(&kind, key).await;
-		let reverse = services
-			.short
-			.get_statekey_from_short(short)
+		let forward = legacy
+			.shortstatekey(&kind.into(), key)
+			.map(text)
 			.await;
 
 		assert_eq!(
-			text(forward),
-			Ok(short),
+			forward,
+			Ok(Stored::Found(short)),
 			"the forward dictionary names {kind} {key:?} by its short key",
 		);
 
 		assert_eq!(
-			text(reverse),
-			Ok((kind, StateKey::from(key))),
+			legacy.dictionary.cell(short),
+			Some(cell(kind, key)),
 			"the reverse dictionary names short key {short} by its cell",
 		);
 	}
@@ -286,23 +286,6 @@ fn state_of(history: &[Layer], handle: u64) -> &Entries {
 		.iter()
 		.find_map(|(other, _, state)| other.eq(&handle).then_some(state))
 		.expect("every parent precedes its child in the history")
-}
-
-async fn loaded(services: &Services, handle: u64) -> Result<Entries, String> {
-	let state = services
-		.state_compressor
-		.load_shortstatehash_info(handle)
-		.map_ok(|frames| {
-			frames
-				.last()
-				.into_iter()
-				.flat_map(|frame| frame.full_state.iter().copied())
-				.map(parse_compressed_state_event)
-				.collect()
-		})
-		.await;
-
-	text(state)
 }
 
 async fn room_of(services: &Services, event_id: &EventId) -> Result<Found, String> {

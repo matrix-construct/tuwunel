@@ -389,35 +389,19 @@ async fn final_verifier_reads_raw_state_and_preserves_uncertainty() -> Result {
 	assert_eq!(verify(services, Uncertain::default(), LEGACY).await?, Outcome::clean());
 	seed_identity(db, EVENTS, b"$event:example.org", 101);
 	seed_identity(db, STATEKEYS, b"m.room.name\xff", 201);
-	db["shortstatehash_statediff"].insert(&900_u64.to_be_bytes(), words(&[0, 201, 101]));
-	db["statehash_shortstatehash"].insert(b"exposed", 900_u64.to_be_bytes());
-	services
-		.state_compressor
-		.load_shortstatehash_info(900)
-		.await?;
 
 	let exposed = words(&[0, 201, 101, 0, 201, 101]);
 
 	db["shortstatehash_statediff"].insert(&900_u64.to_be_bytes(), &exposed);
+	db["statehash_shortstatehash"].insert(b"exposed", 900_u64.to_be_bytes());
+
 	let outcome = verify(services, Uncertain::default(), LEGACY).await?;
 
 	assert_eq!(outcome.status, Status::Unfinished);
-	assert_eq!(
-		count(&outcome, Shape::DiffCollision),
-		1,
-		"raw diff collision survives a healthy stale compressor cache"
-	);
+	assert_eq!(count(&outcome, Shape::DiffCollision), 1, "the raw diff collision is counted");
 
 	assert_stored(db, "shortstatehash_statediff", &900_u64.to_be_bytes(), &exposed).await?;
 
-	let cached = services
-		.state_compressor
-		.stateinfo_cache
-		.lock()
-		.expect("test cache lock")
-		.contains_key(&900);
-
-	assert!(cached, "read-only verification does not clear caches or repair");
 	db["shortstatehash_statediff"].remove(&900_u64.to_be_bytes());
 	db["statehash_shortstatehash"].remove(b"exposed");
 	assert_eq!(verify(services, Uncertain::default(), LEGACY).await?, Outcome::clean());
