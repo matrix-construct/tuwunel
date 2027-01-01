@@ -1,4 +1,5 @@
 mod in_order_tiebreak;
+mod power_auth_walk;
 mod power_event_projection;
 
 use std::{

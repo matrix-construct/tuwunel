@@ -125,7 +125,8 @@ pub(super) async fn add_event_auth_chain(
 
 	while let Some(event) = todo.next().await {
 		let (event_id, event): (_, Option<AuthRefs>) = event?;
-		let Some(event) = event else {
+		// Several referrers can queue the same event before its first fetch completes.
+		let Some(event) = event.filter(|_| !graph.contains_key(&event_id)) else {
 			continue;
 		};
 
