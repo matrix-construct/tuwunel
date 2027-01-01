@@ -93,7 +93,7 @@ pub(crate) async fn get_supported_versions_route(
 	})
 }
 
-static VERSIONS: [&str; 27] = [
+static VERSIONS: [&str; 28] = [
 	"r0.0.1", /* Historical */
 	"r0.1.0", /* Historical */
 	"r0.2.0", /* Historical */
@@ -121,6 +121,7 @@ static VERSIONS: [&str; 27] = [
 	"v1.17",  /* no action */
 	"v1.18",  /* policy servers (MSC4284) */
 	"v1.19",  /* mutual rooms (MSC2666) */
+	"v1.20",  /* MatrixRTC, delayed and sticky events (MSC4143, MSC4140, MSC4354) */
 ];
 
 static UNSTABLE_FEATURES: [&str; 40] = [
@@ -217,7 +218,7 @@ static OIDC_FEATURES: [&str; 6] = [
 static DELAYED_EVENTS_FEATURES: [&str; 2] = [
 	// Delayed events (https://github.com/matrix-org/matrix-spec-proposals/pull/4140)
 	"org.matrix.msc4140",
-	// Delayed events on their stable endpoints, ahead of a spec version
+	// Delayed events on their stable endpoints
 	"org.matrix.msc4140.stable",
 ];
 
