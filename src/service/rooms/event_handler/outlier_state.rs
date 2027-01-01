@@ -19,7 +19,8 @@ type StateIds = StateMap<OwnedEventId>;
 ///
 /// A hit requires strict state materialization and a live create-event canary,
 /// and returns the handle the memo names with the state it holds. Missing cache
-/// data remains a miss; materialization failures remain errors.
+/// data remains a miss. So is a handle without a version, which the memo of a
+/// purged room can name. Materialization failures remain errors.
 #[implement(super::Service)]
 pub(super) async fn cached_resolved_state(
 	&self,
@@ -36,10 +37,19 @@ pub(super) async fn cached_resolved_state(
 		return Ok(None);
 	};
 
+	let Some(version) = self
+		.services
+		.manifold
+		.resolve(shortstatehash)
+		.await?
+	else {
+		return Ok(None);
+	};
+
 	let state = self
 		.services
 		.state_accessor
-		.state_full_keyed_complete(shortstatehash)
+		.state_full_keyed_complete(&version)
 		.map_ok(StateIds::from_iter)
 		.await?;
 

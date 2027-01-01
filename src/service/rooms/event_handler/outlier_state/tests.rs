@@ -5,7 +5,9 @@ use tuwunel_core::{Result, config::Figment, utils::u64_from_bytes};
 use tuwunel_matrix::EventTypeExt;
 
 use super::StateIds;
-use crate::test_utils::{fixture, room, timeline_room};
+use crate::test_utils::{
+	fixture, refused, room, store_unplaced_state, timeline_room, without_admin_room,
+};
 
 /// A memo's hit returns the handle its row names, with the state it holds.
 ///
@@ -49,6 +51,38 @@ async fn a_memo_hit_returns_the_handle_it_names() -> Result {
 	assert_eq!(hit, Some((named, state)), "the row's handle and the state it holds");
 	assert_ne!(named, current, "a state other than the room's");
 	assert_eq!(miss, None, "an event without a memo");
+
+	Ok(())
+}
+
+/// A memo naming a state without a version is a miss, so the event's state is
+/// resolved again.
+///
+/// A failed read of the version is an error instead: the memo may be good.
+#[tokio::test]
+async fn a_memo_naming_a_state_with_no_version_is_a_miss() -> Result {
+	let Some(fixture) = fixture(without_admin_room()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let handler = &services.event_handler;
+	let memoized = event_id!("$memoized:localhost");
+	let unplaced = store_unplaced_state(services, room_id!("!memoized:localhost")).await?;
+
+	handler
+		.stage_resolved_state(services.db.txn(), memoized, unplaced)
+		.execute();
+
+	let miss = handler.cached_resolved_state(memoized).await;
+
+	assert!(matches!(miss, Ok(None)), "a memo of {unplaced}, without a version: {miss:?}");
+
+	services.manifold.meta_read.fail();
+
+	let failed = handler.cached_resolved_state(memoized).await;
+
+	assert!(refused(&failed), "a failed read of the version answered {failed:?}");
 
 	Ok(())
 }

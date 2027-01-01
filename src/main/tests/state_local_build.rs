@@ -15,7 +15,7 @@ use self::{
 	disabled::ignores_planted_memo,
 	fixture::boot,
 	helpers::{create_room, walks_in_flight},
-	memo::{direct_memo_failure_is_miss, walk_memo_failure_is_unevaluable},
+	memo::{direct_memo_failure_is_miss, walk_over_an_unusable_memo_fetches},
 	meta_rows::every_handle_of_a_fresh_room_has_a_meta_row,
 	missing_rows::{
 		missing_event_reverse, missing_frontier_pdu, missing_named_pdu, missing_state_diff,
@@ -214,7 +214,7 @@ fn exercise_case<'a>(
 		| Case::DirectMemoFailure =>
 			Box::pin(direct_memo_failure_is_miss(services, base, token, user_id)),
 		| Case::WalkMemoFailure =>
-			Box::pin(walk_memo_failure_is_unevaluable(services, base, token, user_id)),
+			Box::pin(walk_over_an_unusable_memo_fetches(services, base, token, user_id)),
 		| Case::DegreeOneStateMiss =>
 			Box::pin(degree_one_state_miss(services, base, token, user_id)),
 		| Case::SiblingStateMiss => Box::pin(sibling_state_miss(services, base, token, user_id)),

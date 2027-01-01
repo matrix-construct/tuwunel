@@ -69,8 +69,10 @@ pub struct StateLocalMetrics {
 	pub fallback_all_committed: u64,
 	/// Walks that reached the live-entry ceiling.
 	pub fallback_entries: u64,
-	/// Walks whose memo canary was absent.
+
+	/// Walks whose memo was stale: its state or its create event is gone.
 	pub fallback_canary: u64,
+
 	/// Walks whose create event did not match.
 	pub fallback_create_mismatch: u64,
 	/// Walks whose complete inputs could not be evaluated.

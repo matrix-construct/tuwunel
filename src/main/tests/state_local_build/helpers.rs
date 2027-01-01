@@ -92,6 +92,7 @@ pub(super) enum Disposition {
 pub(super) enum ExpectedWalkOutcome {
 	Resolved,
 	AllCommitted,
+	Canary,
 	Unevaluable,
 	Error,
 }
@@ -499,6 +500,11 @@ fn expected_walk_metrics(outcome: ExpectedWalkOutcome) -> StateLocalMetrics {
 		| ExpectedWalkOutcome::AllCommitted => StateLocalMetrics {
 			walk_attempts: 1,
 			fallback_all_committed: 1,
+			..StateLocalMetrics::default()
+		},
+		| ExpectedWalkOutcome::Canary => StateLocalMetrics {
+			walk_attempts: 1,
+			fallback_canary: 1,
 			..StateLocalMetrics::default()
 		},
 		| ExpectedWalkOutcome::Unevaluable => StateLocalMetrics {
