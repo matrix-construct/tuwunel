@@ -1,15 +1,16 @@
-//! A federation record queues its event for the servers its audience names,
-//! as they are when the record runs.
+//! A federation record queues its event for the servers its audience names, in
+//! the room state the record names.
 //!
 //! The run reads the room's servers before it stages anything, so a failed read
 //! queues nothing, and it wakes each server's sender once its commit lands. A
-//! room's deletion hands its outstanding records off before the purge.
+//! record naming no state reads the servers as they are when it runs. A room's
+//! deletion hands its outstanding records off before the purge.
 
 mod state;
 
 use std::sync::atomic::Ordering;
 
-use futures::{TryStreamExt, future::join};
+use futures::{FutureExt, TryStreamExt, future::join};
 use ruma::{
 	OwnedServerName, RoomId, ServerName, UserId,
 	events::room::member::{MembershipState, RoomMemberEventContent},
@@ -32,7 +33,7 @@ use super::{
 	},
 	Exit, early, normal, store_pdu,
 	worker::{
-		crash_at, event_at, outstanding, ran, reached_commit, reached_park, retired, with_worker,
+		crash_at, event_at, outstanding, ran, reached_commit, retired, step_parked, with_worker,
 	},
 };
 use crate::{
@@ -133,11 +134,7 @@ async fn a_failed_read_of_the_rooms_servers_queues_nothing() -> Result {
 	assert!(dispatched(services).is_empty(), "and waking no sender");
 	assert!(outstanding(services).await?.is_empty(), "its record left the lane");
 
-	let parked = services.db["roomeffectpdu_parked"]
-		.get(&key)
-		.await?;
-
-	assert_eq!(unpark(&parked).2, [0], "keeping its audience");
+	assert_keeps(services, id, &[0]).await;
 
 	services.db["roomserverids"].remove(&unreadable);
 	services.db["roomeffectpdu_parked"].insert(&key, park(0, 1, &[0]));
@@ -165,7 +162,7 @@ async fn a_failed_read_of_the_rooms_servers_queues_nothing() -> Result {
 }
 
 #[tokio::test]
-async fn a_record_reads_the_servers_as_it_runs() -> Result {
+async fn a_record_naming_no_state_reads_the_servers_as_it_runs() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -179,17 +176,8 @@ async fn a_record_reads_the_servers_as_it_runs() -> Result {
 
 	seed_ban(services, room, id, user_id!("@banned:c.test"), Audience::Room)?;
 
-	let park = services.obligations.hooks.park.lock().await;
-	let meanwhile = async {
-		reached_park(services).await;
-
-		let changed = change_servers(services, room).await;
-
-		drop(park);
-		changed
-	};
-
-	let (outcome, changed) = join(step(services, id), meanwhile).await;
+	let meanwhile = change_servers(services, room).boxed(); // size firewall
+	let (outcome, changed) = step_parked(services, lane(&record_key(id)), meanwhile).await;
 
 	changed?;
 	assert_eq!(outcome, Outcome::Handled(record_key(id)));
@@ -644,6 +632,21 @@ async fn step(services: &Services, id: RawPduId) -> Outcome {
 		.step(lane, lane.head())
 		.await
 		.1
+}
+
+/// Asserts that the record at `id` is parked, keeping `value` behind its head.
+///
+/// One that is absent or cannot be read fails as one holding another value does.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_keeps(services: &Services, id: RawPduId, value: &[u8]) {
+	let parked = services.db["roomeffectpdu_parked"]
+		.get(&record_key(id))
+		.map(Result::ok)
+		.await;
+
+	let kept = parked.as_deref().map(|parked| unpark(parked).2);
+
+	assert_eq!(kept, Some(value), "its record parked, keeping its value");
 }
 
 /// Maps `room` to the short ID the seeded events of these tests carry.

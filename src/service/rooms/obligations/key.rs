@@ -67,8 +67,8 @@ pub enum Effect {
 	/// Indexes the event's words for search, from its row as the run reads it.
 	Search,
 
-	/// Queues the event for the servers its record's [`Audience`] names, as
-	/// they are when the record runs.
+	/// Queues the event for its record's [`Audience`] in the room state the
+	/// record names, or as the room is when the record runs if it names none.
 	Federation,
 
 	/// Queues the event for the appservices it concerns, as the registry, the

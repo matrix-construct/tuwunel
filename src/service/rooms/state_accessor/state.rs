@@ -109,6 +109,29 @@ where
 		.await
 }
 
+/// Reads whether a member event joins its user.
+///
+/// Content that does not deserialize is not a join.
+///
+/// # Errors
+///
+/// A failed read, or an event that is missing or damaged: a state that names it
+/// holds it, so its absence is no answer.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+pub async fn try_event_joined(&self, shorteventid: ShortEventId) -> Result<bool> {
+	let joins = |content: RoomMemberEventContent| content.membership == MembershipState::Join;
+
+	self.services
+		.timeline
+		.get_checked_short(shorteventid)
+		.await?
+		.map(|event: Pdu| event.get_content().is_ok_and(joins))
+		.map_err(|unread| {
+			err!(Database("Member event with short ID {shorteventid} not read: {unread:?}."))
+		})
+}
+
 /// MSC4115: the user's room membership "just after" the given PDU landed.
 ///
 /// `pdu_shortstatehash` returns state-before-the-event, so a member event

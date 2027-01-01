@@ -8,7 +8,7 @@ use std::{
 };
 
 use futures::{
-	TryFutureExt, TryStreamExt,
+	FutureExt, TryFutureExt, TryStreamExt,
 	future::{join, pending},
 };
 use ruma::{EventId, OwnedEventId, RoomId, room_id};
@@ -542,6 +542,7 @@ async fn hints_rescan_and_teardown_together() -> Result {
 		services
 			.delete
 			.delete_room(one, false, state_lock)
+			.boxed() // size firewall
 			.await
 			.expect("the room is deleted");
 
@@ -761,11 +762,9 @@ pub(super) async fn crash_at(services: &Services, at: Exit) -> Result {
 	panic!("a run exits the process first");
 }
 
-/// Steps the lane of a fresh record at `id`, parked before its locks while
-/// `meanwhile` runs.
+/// Steps the lane of a fresh record at `id` as [`step_parked`] steps any.
 ///
-/// `meanwhile` starts once the step reports it is parked, and the step goes on
-/// once `meanwhile` completes.
+/// The record asks for the probe, whose run does nothing but commit.
 async fn parked_step<Meanwhile: Future>(
 	services: &Services,
 	room: &RoomId,
@@ -773,8 +772,19 @@ async fn parked_step<Meanwhile: Future>(
 	meanwhile: Meanwhile,
 ) -> (Outcome, Meanwhile::Output) {
 	seed_record(services, room, id);
+	step_parked(services, lane(&encode(&id, tag::PROBE)), meanwhile).await
+}
 
-	let lane = lane(&encode(&id, tag::PROBE));
+/// Steps `lane` from its head, its run parked before its locks while
+/// `meanwhile` runs.
+///
+/// `meanwhile` starts once the step reports it is parked, and the step goes on
+/// once `meanwhile` completes.
+pub(super) async fn step_parked<Meanwhile: Future>(
+	services: &Services,
+	lane: Lane,
+	meanwhile: Meanwhile,
+) -> (Outcome, Meanwhile::Output) {
 	let park = services.obligations.hooks.park.lock().await;
 	let meanwhile = async {
 		reached_park(services).await;

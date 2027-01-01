@@ -32,9 +32,9 @@ use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt, stream::try_unfold}
 use loole::{Receiver, Sender, bounded};
 use ruma::RoomId;
 use tuwunel_core::{
-	Result, error, implement,
+	Err, Result, error, implement,
 	utils::{
-		OptionExt,
+		BoolExt, OptionExt,
 		result::NotFound,
 		stream::{IterStream, automatic_width},
 	},
@@ -55,7 +55,15 @@ use self::{
 	key::{Key, decode, encode, lane},
 	runner::Held,
 };
-use crate::{Args, rooms::short::ShortRoomId, service::make_name, services::OnceServices};
+use crate::{
+	Args,
+	rooms::{
+		manifold::Version,
+		short::{ShortRoomId, ShortStateHash},
+	},
+	service::make_name,
+	services::OnceServices,
+};
 
 /// Holds the records of the work events leave for after their commit, and runs
 /// them.
@@ -327,6 +335,55 @@ async fn event(&self, pdu_id: &RawPduId) -> Result<Option<PduEvent>> {
 		.get_pdu_from_id(pdu_id)
 		.await
 		.present()
+}
+
+/// The version of the state a record names, when its room has moved on from it
+/// since.
+///
+/// It is read after the current-state read it vouches for. Every write of a
+/// room's state moves the room's pointer, which only rises, so a pointer still
+/// at the record's state means that no such write committed between the record
+/// and that read. It cannot tell of a membership index that had already fallen
+/// behind the state, as every reader of the index finds it. A room without a
+/// pointer was purged since, as only a purge deletes one, so its record reads the
+/// room as it is now.
+///
+/// # Errors
+///
+/// A failed read, or a state of another room.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn moved_from(
+	&self,
+	room_id: &RoomId,
+	named: Option<ShortStateHash>,
+) -> Result<Option<Version>> {
+	let Some(named) = named else {
+		return Ok(None);
+	};
+
+	let pointer = self.services.manifold.pointer(room_id).await?;
+
+	pointer
+		.is_some_and(|pointer| pointer != named)
+		.then_async(|| self.named_state(room_id, named))
+		.await
+		.transpose()
+}
+
+/// Resolves the state a record names, which must be one of its event's room.
+///
+/// The event goes to the members of that state, so another room's is refused.
+#[implement(Service)]
+#[tracing::instrument(level = "trace", skip(self))]
+async fn named_state(&self, room_id: &RoomId, named: ShortStateHash) -> Result<Version> {
+	let version = self.services.state_accessor.route(named).await?;
+
+	if version.room_id != room_id {
+		return Err!(Database("State {named} is of another room than {room_id}."));
+	}
+
+	Ok(version)
 }
 
 /// Streams every lane holding an outstanding record, in key order.

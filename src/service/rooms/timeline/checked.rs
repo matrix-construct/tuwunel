@@ -59,7 +59,7 @@ pub(crate) enum Mapped<T> {
 ///
 /// An event that is not stored, or whose short id maps to no event id, is
 /// `Missing`; damage on the way is told apart from it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Unread {
 	/// No event id or stored copy is found.
 	Missing,

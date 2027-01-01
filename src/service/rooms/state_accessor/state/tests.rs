@@ -17,6 +17,7 @@ use ruma::{
 	},
 	room_id, user_id,
 };
+use serde_json::json;
 use tuwunel_core::{
 	Result, at,
 	config::Figment,
@@ -42,7 +43,7 @@ use crate::{
 	},
 	test_utils::{
 		fixture, manifold_cells, manifold_fixture, missed, owned_id, refused, save_room_state,
-		state_cell, unmap_event,
+		state_cell, store_state_event, unmap_event,
 	},
 };
 
@@ -604,6 +605,51 @@ async fn a_damaged_manifold_cell_is_its_own_error() -> Result {
 	let point = accessor.state_get_shortid(side, &topic, "").await;
 
 	assert_eq!(damage_checked(point), None, "a point read of the topic is an error");
+
+	Ok(())
+}
+
+/// A member event joins its user by its content alone.
+///
+/// One that the store lacks is an error that is no not-found: a state names the
+/// event, so a caller taking it for an absent member would pass over a loss.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn a_member_event_joins_by_its_content() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let user = user_id!("@member:localhost");
+	let cell = (&StateEventType::RoomMember, user.as_str());
+	let joined = async |event_id, content| {
+		store_state_event(services, room(), event_id, user, cell, &content).await?;
+		accessor
+			.try_event_joined(services.short.get_shorteventid(event_id).await?)
+			.await
+	};
+
+	let (join, leave) = (event_id!("$join"), event_id!("$leave"));
+
+	assert!(joined(join, json!({ "membership": "join" })).await?, "a join");
+	assert!(!joined(leave, json!({ "membership": "leave" })).await?, "a leave");
+	assert!(
+		!joined(event_id!("$empty"), json!({})).await?,
+		"content that does not deserialize"
+	);
+
+	let shorteventid = services.short.get_shorteventid(join).await?;
+
+	services.db["eventid_outlierpdu"].remove(join);
+
+	let lost = accessor.try_event_joined(shorteventid).await;
+
+	assert!(
+		lost.is_err_and(|error| !error.is_not_found()),
+		"an event the store lacks is an error, not one that is not found"
+	);
 
 	Ok(())
 }

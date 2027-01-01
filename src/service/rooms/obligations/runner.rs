@@ -811,9 +811,9 @@ pub(super) async fn attempt(
 		| Effect::Search | Effect::Probe => self.transition(effect, &pdu, empty(), record),
 
 		| Effect::Federation => {
-			let (audience, _version) = audience(value);
-			let servers = self.recipients(&pdu, audience).await?;
-			let dests = servers.into_iter().map(Destination::Federation);
+			let (audience, version) = audience(value);
+			let servers = self.recipients(&pdu, audience, version).await?;
+			let dests = servers.map(Destination::Federation);
 
 			self.transition(effect, &pdu, dests, record)
 		},
