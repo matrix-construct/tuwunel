@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, iter::repeat};
 use tuwunel_core::{Err, Result, err, implement, utils::TryReadyExt};
 
 use super::{
+	column,
 	identity::{Family, Identities, Kind},
 	short_of,
 };
@@ -28,7 +29,7 @@ pub(crate) async fn census(services: &Services, identities: &Identities) -> Resu
 		return Ok(references);
 	}
 
-	let references = services.db["shortstatehash_statediff"]
+	let references = column(&services.db, "shortstatehash_statediff")?
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_fold(references, |mut references, (_, value)| {

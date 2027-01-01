@@ -13,7 +13,7 @@ use tuwunel_core::{
 };
 use tuwunel_database::{Database, Map, SEP};
 
-use super::{Identity, short_of};
+use super::{Identity, column, short_of};
 use crate::{Services, integrity::ScanExt};
 
 pub(crate) struct Identities {
@@ -130,28 +130,29 @@ impl Family {
 #[tracing::instrument(level = "debug", skip_all)]
 async fn family(services: &Services, Columns { forward, reverse }: Columns) -> Result<Family> {
 	let db = &services.db;
-	let dangling = db[forward]
+	let (forward_map, reverse_map) = (column(db, forward)?, column(db, reverse)?);
+	let dangling = forward_map
 		.raw_stream()
 		.scanned(&services.server)
 		.map_ok(|(identity, short)| decode(short, identity))
 		.wide_and_then(async |(short, identity)| {
 			let kind = match malformed(forward, short, &identity) {
 				| true => Some(Kind::Unresolved),
-				| false => reverse_kind(&db[reverse], short, &identity).await?,
+				| false => reverse_kind(&reverse_map, short, &identity).await?,
 			};
 
 			Ok(kind.map(|kind| Candidate { short, identity, kind }))
 		});
 
 	// Construction opens a cursor, so the reverse one is deferred until the forward scan ends.
-	let unpointed = lazy(|_| db[reverse].raw_stream())
+	let unpointed = lazy(|_| reverse_map.raw_stream())
 		.flatten_stream()
 		.scanned(&services.server)
 		.map_ok(|(short, identity)| decode(short, identity))
 		.wide_and_then(async |(short, identity)| {
 			let kind = match malformed(forward, short, &identity) {
 				| true => Some(Kind::Unresolved),
-				| false => forward_kind(&db[forward], short, &identity).await?,
+				| false => forward_kind(&forward_map, short, &identity).await?,
 			};
 
 			Ok(kind.map(|kind| Candidate { short, identity, kind }))
@@ -264,7 +265,7 @@ async fn count_claims(
 		return Ok(claims);
 	}
 
-	services.db[forward]
+	column(&services.db, forward)?
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_fold(claims, |mut claims: BTreeMap<u64, u64>, (_, value)| {
@@ -292,7 +293,7 @@ async fn count_reverse_claims(
 		return Ok(claims);
 	}
 
-	services.db[reverse]
+	column(&services.db, reverse)?
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_fold(claims, |mut claims: BTreeMap<Identity, u64>, (_, identity)| {
@@ -325,26 +326,26 @@ pub(crate) async fn admitted(
 			.unwrap_or_default()
 	};
 
-	let (forward, reverse) = (&db[family.forward], &db[family.reverse]);
+	let (forward, reverse) = (column(db, family.forward)?, column(db, family.reverse)?);
 	let accepted = match *kind {
 		| Kind::Unresolved => false,
 		| Kind::Reverse =>
 			claims(*short) == 1
-				&& points_to(forward, identity, *short).await?
-				&& absent(reverse, &short.to_be_bytes()).await?,
+				&& points_to(&forward, identity, *short).await?
+				&& absent(&reverse, &short.to_be_bytes()).await?,
 		| Kind::Forward =>
 			claims(*short) == 0
 				&& family.reverse_claims.get(identity) == Some(&1)
-				&& names(reverse, *short, identity).await?
-				&& absent(forward, identity).await?,
+				&& names(&reverse, *short, identity).await?
+				&& absent(&forward, identity).await?,
 		| Kind::Alias(winner) =>
 			winner != 0
 				&& winner != *short
 				&& claims(*short) == 0
 				&& claims(winner) == 1
-				&& points_to(forward, identity, winner).await?
-				&& names(reverse, *short, identity).await?
-				&& names(reverse, winner, identity).await?,
+				&& points_to(&forward, identity, winner).await?
+				&& names(&reverse, *short, identity).await?
+				&& names(&reverse, winner, identity).await?,
 	};
 
 	Ok(accepted)
@@ -408,18 +409,18 @@ async fn paired(services: &Services, columns: Columns) -> Result<bool> {
 	level = "debug",
 	skip_all,
 	fields(
-		%column,
+		column = %name,
 	),
 )]
 async fn tally(
 	services: &Services,
 	hasher: &RandomState,
 	columns: Columns,
-	column: &str,
+	name: &str,
 ) -> Result<Tally> {
-	let forward = column == columns.forward;
+	let forward = name == columns.forward;
 
-	services.db[column]
+	column(&services.db, name)?
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_fold(Tally::default(), |tally, (key, value)| {

@@ -10,6 +10,7 @@ use tuwunel_database::{Database, Txn, serialize_key, serialize_val};
 use crate::{
 	Services,
 	integrity::short_ids::{
+		column,
 		identity::{Candidate, Family, Identities, Kind, admitted, census, census_events},
 		references::References,
 	},
@@ -86,8 +87,16 @@ fn write(db: &Database, family: &Family, candidate: &Candidate) -> Result {
 	let short = serialize_key(candidate.short)?;
 	let identity = serialize_val(candidate.identity.as_slice())?;
 	let txn = match candidate.kind {
-		| Kind::Reverse => Txn::insert(&db[family.reverse], [(short, identity)]),
-		| _ => Txn::insert(&db[family.forward], [(identity, short)]),
+		| Kind::Reverse => {
+			let reverse = column(db, family.reverse)?;
+
+			Txn::insert(&reverse, [(short, identity)])
+		},
+		| _ => {
+			let forward = column(db, family.forward)?;
+
+			Txn::insert(&forward, [(identity, short)])
+		},
 	};
 
 	txn.try_execute().map_err(Into::into)
@@ -121,6 +130,7 @@ pub(super) async fn cleanup(
 	}
 
 	let db = &services.db;
+	let reverse = column(db, family.reverse)?;
 	let eligible = |candidate: &Candidate| {
 		matches!(candidate.kind, Kind::Alias(_)) && !references.contains(&candidate.short)
 	};
@@ -132,7 +142,7 @@ pub(super) async fn cleanup(
 	let changed = keys.len() != 0;
 
 	services.server.check_running()?;
-	Txn::remove(&db[family.reverse], keys)
+	Txn::remove(&reverse, keys)
 		.try_execute()
 		.map(|()| changed)
 		.map_err(Into::into)

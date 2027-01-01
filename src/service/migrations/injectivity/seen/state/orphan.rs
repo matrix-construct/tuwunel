@@ -14,7 +14,7 @@ use crate::{
 	integrity::{
 		ScanExt,
 		short_ids::{
-			Identity, short_of,
+			Identity, column, short_of,
 			state::{Aliases, Census, Mapping, claim, identity, lookup, present, statekey},
 		},
 	},
@@ -28,7 +28,7 @@ pub(super) async fn recover(services: &Services, census: &Census) -> Result<Alia
 		return Ok(Aliases::new());
 	}
 
-	let claimed: BTreeSet<u64> = services.db["statekey_shortstatekey"]
+	let claimed: BTreeSet<u64> = column(&services.db, "statekey_shortstatekey")?
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_filter_map(|(_, value)| {
@@ -103,6 +103,7 @@ async fn recoverable(
 /// that disagrees with the write is an error.
 #[tracing::instrument(level = "trace", skip_all)]
 async fn reinstate(db: &Database, alias: Alias) -> Result<Option<Alias>> {
+	let statekeys = column(db, "shortstatekey_statekey")?;
 	let (short, (_, statekey)) = &alias;
 	let key = short.to_be_bytes();
 
@@ -110,7 +111,7 @@ async fn reinstate(db: &Database, alias: Alias) -> Result<Option<Alias>> {
 		return Ok(None);
 	}
 
-	Txn::insert(&db["shortstatekey_statekey"], [(key, statekey.as_slice())])
+	Txn::insert(&statekeys, [(key, statekey.as_slice())])
 		.try_execute()
 		.map_err(|error| err!("orphan identity publication: {error}"))?;
 

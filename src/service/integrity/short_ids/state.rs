@@ -23,6 +23,7 @@ use tuwunel_database::{Database, SEP, keyval::ValBuf};
 use super::{
 	Identity, Reason, Shape,
 	check::{Finding, Subject},
+	column,
 	identity::{Candidate, Family, Identities, Kind, admitted},
 	short_of,
 };
@@ -255,7 +256,7 @@ pub(crate) async fn census(services: &Services, projection: Projection) -> Resul
 		exposed: BTreeSet::new(),
 	};
 
-	services.db["shortstatehash_statediff"]
+	column(&services.db, "shortstatehash_statediff")?
 		.raw_stream()
 		.scanned(&services.server)
 		.map_ok(|(key, value)| Scanned {
@@ -271,9 +272,9 @@ pub(crate) async fn census(services: &Services, projection: Projection) -> Resul
 }
 
 #[tracing::instrument(level = "trace", skip_all)]
-pub(crate) async fn presence(services: &Services, column: &str) -> Result<Vec<u64>> {
+pub(crate) async fn presence(services: &Services, name: &str) -> Result<Vec<u64>> {
 	// Exact big-endian keys retain numeric order, regardless of their values' validity.
-	services.db[column]
+	column(&services.db, name)?
 		.raw_keys()
 		.scanned(&services.server)
 		.ready_try_filter_map(|key| Ok(short_of(key)))
@@ -685,7 +686,7 @@ pub(crate) async fn fetch<T>(
 	key: &[u8],
 	convert: impl FnOnce(&[u8]) -> T,
 ) -> Result<Option<T>> {
-	db[map]
+	column(db, map)?
 		.get(key)
 		.map_ok(|value| convert(&value))
 		.map(NotFound::present)
@@ -694,7 +695,7 @@ pub(crate) async fn fetch<T>(
 
 #[tracing::instrument(level = "trace", skip_all)]
 pub(crate) async fn present(db: &Database, map: &str, key: &[u8]) -> Result<bool> {
-	db[map]
+	column(db, map)?
 		.exists(key)
 		.map(NotFound::present)
 		.map_ok(|found| found.is_some())

@@ -1,6 +1,7 @@
 use std::{
 	collections::{BTreeMap, BTreeSet},
 	iter::once,
+	sync::Arc,
 };
 
 use futures::{FutureExt, TryFutureExt, TryStreamExt};
@@ -14,13 +15,14 @@ use tuwunel_core::{
 		stream::TryBroadbandExt,
 	},
 };
-use tuwunel_database::{Database, Txn};
+use tuwunel_database::{Database, Map, Txn};
 
 use crate::{
 	Services,
 	integrity::{
 		ScanExt,
 		short_ids::{
+			column,
 			identity::{Identities, census as census_identities},
 			state::{
 				Aliases, CompressedState, Mapping, Materialized, Parents, Projection, ancestors,
@@ -62,6 +64,19 @@ pub(super) struct States {
 struct Target {
 	original: [u8; 32],
 	snapshot: [u8; 32],
+}
+
+/// One write over a snapshot's row and the digests filed under it.
+///
+/// Publishing stores the row and deletes the digests; restoring puts both back.
+#[derive(Clone, Copy)]
+struct Write<'a> {
+	statehashes: &'a Map,
+	statediff: &'a Map,
+	id: u64,
+	bytes: &'a [u8],
+	digests: &'a [Digest],
+	operation: Operation,
 }
 
 #[derive(Clone, Copy)]
@@ -208,7 +223,7 @@ async fn digests(services: &Services, affected: &BTreeSet<u64>) -> Result<Claime
 		Ok(digests)
 	};
 
-	services.db["statehash_shortstatehash"]
+	column(&services.db, "statehash_shortstatehash")?
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_fold(Claimed::new(), gather)
@@ -299,11 +314,23 @@ async fn publish(
 		return Err!("snapshot target changed after preflight");
 	}
 
-	if !digests_match(db, digests).await? {
+	let statehashes = column(db, "statehash_shortstatehash")?;
+	let statediff = column(db, "shortstatehash_statediff")?;
+
+	if !digests_match(&statehashes, digests).await? {
 		return Err!("snapshot digest changed after preflight");
 	}
 
-	transaction(db, id, &snapshot, digests, Operation::Publish)
+	let write = Write {
+		statehashes: &statehashes,
+		statediff: &statediff,
+		id,
+		bytes: &snapshot,
+		digests,
+		operation: Operation::Publish,
+	};
+
+	transaction(db, write)
 		.try_execute()
 		.map_err(|error| err!("{error}"))?;
 
@@ -311,7 +338,13 @@ async fn publish(
 		return Ok(Publication::Applied(original.len(), snapshot.len()));
 	}
 
-	transaction(db, id, &original, digests, Operation::Restore)
+	let undo = Write {
+		bytes: &original,
+		operation: Operation::Restore,
+		..write
+	};
+
+	transaction(db, undo)
 		.try_execute()
 		.map_err(|error| err!("snapshot restoration failed: {error}"))?;
 
@@ -319,7 +352,7 @@ async fn publish(
 		return Err!("snapshot restoration verification failed");
 	}
 
-	if !digests_match(db, digests).await? {
+	if !digests_match(&statehashes, digests).await? {
 		return Err!("digest restoration verification failed");
 	}
 
@@ -349,11 +382,11 @@ fn encoded(state: &CompressedState, capacity: usize) -> Result<Vec<u8>> {
 }
 
 #[tracing::instrument(level = "trace", skip_all)]
-async fn digests_match(db: &Database, digests: &[Digest]) -> Result<bool> {
+async fn digests_match(statehashes: &Arc<Map>, digests: &[Digest]) -> Result<bool> {
 	digests
 		.try_stream()
 		.broad_try_all(|(key, value)| {
-			db["statehash_shortstatehash"]
+			statehashes
 				.get(key)
 				.map_ok(move |current| current.as_ref() == value.as_slice())
 		})
@@ -362,12 +395,15 @@ async fn digests_match(db: &Database, digests: &[Digest]) -> Result<bool> {
 
 fn transaction(
 	db: &Database,
-	id: u64,
-	bytes: &[u8],
-	digests: &[Digest],
-	operation: Operation,
+	Write {
+		statehashes,
+		statediff,
+		id,
+		bytes,
+		digests,
+		operation,
+	}: Write<'_>,
 ) -> Txn {
-	let statehashes = &db["statehash_shortstatehash"];
 	let txn = digests
 		.iter()
 		.fold(db.txn(), |mut txn, (key, value)| {
@@ -380,7 +416,7 @@ fn transaction(
 		});
 
 	once((id.to_be_bytes(), bytes)).fold(txn, |mut txn, (key, bytes)| {
-		txn.insert_raw(&db["shortstatehash_statediff"], key, bytes);
+		txn.insert_raw(statediff, key, bytes);
 		txn
 	})
 }

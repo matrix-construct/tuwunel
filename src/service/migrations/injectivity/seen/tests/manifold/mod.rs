@@ -11,21 +11,23 @@ use tuwunel_core::Result;
 use tuwunel_database::Database;
 
 use super::{
-	CACHE_CLEARED, EVENTS, MARKER, Outcome, STATEKEYS, SUPERSEDED, Sample, Status, assert_absent,
-	fix, interrupted, recorded, relation_key, remove_marker, sample, sampled, seed_aliases,
-	seed_identity, settled, stamp_marker, words,
+	super::cleanup, CACHE_CLEARED, EVENTS, MARKER, Outcome, STATEKEYS, SUPERSEDED, Sample,
+	Status, assert_absent, fix, interrupted, recorded, relation_key, remove_marker, sample,
+	sampled, seed_aliases, seed_identity, settled, stamp_marker, words,
 };
 use crate::{
 	Services,
 	integrity::short_ids::{
 		Reason, Shape,
 		check::{Finding, cell_scan, check, scan},
-		identity::{Family, Kind, census, census_events, consistent, events_consistent},
+		identity::{
+			Family, Identities, Kind, census, census_events, consistent, events_consistent,
+		},
 		references::References,
 	},
 	migrations::manifold::MARKER as STATE_MARKER,
 	rooms::manifold::{At, Change, tests::writer::write_rows},
-	test_utils::{fixture, without_admin_room as config},
+	test_utils::{fixture, text, without_admin_room as config},
 };
 
 // The handle `seed_snapshot` writes.
@@ -82,6 +84,33 @@ fn statekey(short: u64) -> Vec<u8> {
 
 fn change(state_key: &str, event: Option<u64>) -> Change {
 	(("m.room.member".into(), state_key.into()), event)
+}
+
+/// The cleanup after the cell census opens no column of the state keys.
+///
+/// A later release drops those columns. The family names one here that no
+/// database holds, so an attempt to open it fails.
+#[tokio::test]
+async fn the_cell_census_keeps_the_state_key_columns_closed() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let identities = census_events(services).await?;
+	let cells = References::cell_census(services, &identities).await?;
+	let Identities { statekeys, .. } = identities;
+	let dropped = over(statekeys, "no_such_column");
+	let changed = cleanup(services, &dropped, &cells.statekeys, cells.statekey_complete).await;
+
+	assert_eq!(text(changed), Ok(false), "the cleanup opened a state key column");
+
+	Ok(())
+}
+
+fn over(mut family: Family, reverse: &'static str) -> Family {
+	family.reverse = reverse;
+	family
 }
 
 #[tokio::test]

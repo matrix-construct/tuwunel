@@ -20,7 +20,8 @@ use crate::{
 ///
 /// The event aliases the state manifold's cells name take the place of those
 /// the legacy snapshots name. No cell names a short state key, so the state key
-/// half stays incomplete, which withholds the cleanup of that family.
+/// half stays incomplete, which withholds the cleanup of that family and leaves
+/// its columns unopened.
 #[implement(References)]
 pub(crate) async fn cell_census(services: &Services, identities: &Identities) -> Result<Self> {
 	let aliases = aliases(&identities.events);

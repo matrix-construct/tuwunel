@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 
 use futures::TryStreamExt;
 use tuwunel_core::{Err, Result, err, itertools::Itertools, utils::IterStream};
-use tuwunel_database::{Database, Txn};
+use tuwunel_database::{Database, Map, Txn};
 
 use crate::{
 	Services,
 	integrity::short_ids::{
+		column,
 		gc::{Collected, Graph, census, pending},
 		state::{depth, row},
 	},
@@ -29,6 +30,8 @@ pub(in super::super) async fn collect(services: &Services) -> Result<Collected> 
 
 #[tracing::instrument(level = "debug", skip_all)]
 async fn remove(services: &Services, graph: &Graph, pending: Collected) -> Result<Collected> {
+	let db = &services.db;
+	let statediff = column(db, "shortstatehash_statediff")?;
 	let (deletable, unfinished): (Vec<_>, BTreeSet<_>) = pending
 		.unfinished
 		.into_iter()
@@ -46,11 +49,11 @@ async fn remove(services: &Services, graph: &Graph, pending: Collected) -> Resul
 		.try_stream()
 		.try_fold(pending.deleted, async |deleted, (_, id)| {
 			services.server.check_running()?;
-			deletion(&services.db, id)
+			deletion(db, &statediff, id)
 				.try_execute()
 				.map_err(|error| err!("{error}"))?;
 
-			if row(&services.db, id).await?.is_some() {
+			if row(db, id).await?.is_some() {
 				return Err!("state deletion verification failed");
 			}
 
@@ -65,10 +68,10 @@ async fn remove(services: &Services, graph: &Graph, pending: Collected) -> Resul
 	})
 }
 
-fn deletion(db: &Database, id: u64) -> Txn {
+fn deletion(db: &Database, statediff: &Map, id: u64) -> Txn {
 	let mut txn = db.txn();
 
-	txn.del_raw(&db["shortstatehash_statediff"], id.to_be_bytes());
+	txn.del_raw(statediff, id.to_be_bytes());
 
 	txn
 }

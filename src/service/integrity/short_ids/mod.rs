@@ -12,18 +12,24 @@ pub(crate) mod references;
 pub(crate) mod rooms;
 pub(crate) mod state;
 
+use std::{borrow::Cow, sync::Arc};
+
 use serde::{Deserialize, Serialize};
 use tuwunel_core::{
-	Result,
+	Result, err,
 	smallvec::SmallVec,
 	utils::{TryReadyExt, u64_from_bytes},
 };
+use tuwunel_database::{Database, Map};
 
 use self::check::check;
 use super::{Check, ScanExt, tally};
 use crate::Services;
 
 pub(crate) type Identity = SmallVec<[u8; 48]>;
+
+// A column's map, borrowed from the catalog or owned when opened directly.
+type Column<'a> = Cow<'a, Arc<Map>>;
 
 pub(super) static CHECK: Check = Check {
 	name: "short-ids",
@@ -98,16 +104,40 @@ pub(crate) enum Reason {
 
 pub(crate) fn short_of(bytes: &[u8]) -> Option<u64> { u64_from_bytes(bytes).ok() }
 
-#[tracing::instrument(level = "debug", skip(services, init, step))]
+#[tracing::instrument(
+	level = "debug",
+	skip_all,
+	fields(
+		column = %name,
+	),
+)]
 async fn sweep<T: Send>(
 	services: &Services,
-	column: &str,
+	name: &str,
 	init: T,
 	step: impl Fn(T, &[u8], &[u8]) -> T + Sync,
 ) -> Result<T> {
-	services.db[column]
+	column(&services.db, name)?
 		.raw_stream()
 		.scanned(&services.server)
 		.ready_try_fold(init, |acc, (key, value)| Ok(step(acc, key, value)))
 		.await
+}
+
+/// Opens a column the legacy state passes read, whether or not this build still
+/// describes it.
+///
+/// The catalog's map is borrowed while the column is described. Once a later
+/// build stops describing it, its family is opened directly, as long as the
+/// database still holds it.
+///
+/// # Errors
+///
+/// When the database holds no such column, or opening it fails.
+pub(crate) fn column<'a>(db: &'a Database, name: &str) -> Result<Column<'a>> {
+	db.get(name).map(Cow::Borrowed).or_else(|_| {
+		db.open_cf(name)?
+			.map(Cow::Owned)
+			.ok_or_else(|| err!(Database("The legacy state column {name} is missing.")))
+	})
 }

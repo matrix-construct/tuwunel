@@ -1,5 +1,5 @@
 //! Reads the legacy state store, compressed snapshots and their dictionaries,
-//! through columns opened for the migration alone.
+//! through columns no service binds.
 //!
 //! A row that is missing or does not decode is told apart from a failed read,
 //! which stays an error; an entry naming no cell is counted, never kept.
@@ -15,12 +15,12 @@ use futures::{TryFutureExt, TryStreamExt, stream::unfold};
 use ruma::events::StateEventType;
 use tokio::task::consume_budget;
 use tuwunel_core::{
-	Result, err, implement,
+	Result, implement,
 	itertools::Itertools,
 	result::NotFound,
 	utils::{IterStream, TryReadyExt, stream::WidebandExt},
 };
-use tuwunel_database::{Database, Handle, Map, deserialize_from_slice};
+use tuwunel_database::{Handle, Map, deserialize_from_slice};
 use tuwunel_matrix::TypeStateKey;
 
 #[cfg(test)]
@@ -30,7 +30,7 @@ use crate::{
 	integrity::{
 		ScanExt,
 		short_ids::{
-			short_of,
+			column, short_of,
 			state::{
 				CompressedState, Diff, ShortStateKey, apply, decode, parse_compressed_state_event,
 			},
@@ -67,7 +67,7 @@ type Parent = Layer<Option<ShortStateHash>>;
 
 type Stored<'a> = Option<Handle<'a>>;
 
-/// The legacy state store, read through columns opened for the migration alone.
+/// The legacy state store, read through columns no service binds.
 ///
 /// The reverse dictionary is read whole when the store is opened; layers and
 /// the forward dictionary are read as each snapshot asks.
@@ -139,8 +139,8 @@ pub async fn open(services: &Services) -> Result<Self> {
 	let names = column(db, SHORTSTATEKEY)?;
 
 	Ok(Self {
-		statediff: column(db, STATEDIFF)?,
-		statekey: column(db, STATEKEY)?,
+		statediff: column(db, STATEDIFF)?.into_owned(),
+		statekey: column(db, STATEKEY)?.into_owned(),
 		dictionary: dictionary(services, &names).await?,
 		#[cfg(test)]
 		read: Fault::default(),
@@ -371,11 +371,6 @@ pub(super) fn first_visit(
 	let first = visited.insert(handle);
 
 	(visited, first)
-}
-
-fn column(db: &Database, name: &str) -> Result<Arc<Map>> {
-	db.open_cf(name)?
-		.ok_or_else(|| err!(Database("The legacy state column {name} is missing.")))
 }
 
 async fn dictionary(services: &Services, names: &Arc<Map>) -> Result<Dictionary> {

@@ -14,7 +14,7 @@ use tuwunel_core::{
 use tuwunel_database::{Json, Map, serialize_key};
 use tuwunel_matrix::{PduCount, PduId, RawPduId};
 
-use super::{Summary, checks, find, unretryable_as};
+use super::{Summary, checks, find, short_ids::column, unretryable_as};
 use crate::{
 	Services,
 	migrations::{
@@ -26,7 +26,10 @@ use crate::{
 		migrate, rerun,
 	},
 	rooms::{short::ShortRoomId, state::version_absent, timeline::bias_count},
-	test_utils::{fixture, pdu_id, pdu_json, save_room_state, state_cell, with_state_key},
+	test_utils::{
+		fixture, pdu_id, pdu_json, save_room_state, state_cell, text, with_state_key,
+		without_admin_room,
+	},
 	users::PASSWORD_SENTINEL,
 };
 
@@ -91,6 +94,42 @@ async fn fresh_database_is_clean() -> Result {
 	for check in checks() {
 		assert_eq!(walk(services, check.name).await?.findings(), 0, "{}", check.name);
 	}
+
+	Ok(())
+}
+
+/// A legacy state column comes from the catalog, else from the database itself.
+///
+/// RocksDB's `default` family stands for one a later build stops describing:
+/// every database holds it and no catalog describes it.
+#[tokio::test]
+async fn column_takes_the_catalog_map_then_an_undescribed_family() -> Result {
+	let Some(fixture) = fixture(without_admin_room()).await? else {
+		return Ok(());
+	};
+
+	let db = &fixture.services.db;
+	let [described, undescribed, absent] =
+		["shortstatehash_statediff", "default", "no_such_column"];
+
+	let named = |name| text(column(db, name)).map(|map| map.name().to_owned());
+
+	assert!(
+		column(db, described).is_ok_and(|map| Arc::ptr_eq(&map, &db[described])),
+		"a described column is not the catalog's own map",
+	);
+
+	assert!(db.get(undescribed).is_err(), "the catalog describes the default family");
+	assert_eq!(
+		named(undescribed),
+		Ok(undescribed.to_owned()),
+		"an undescribed family is not opened",
+	);
+
+	assert!(
+		named(absent).is_err_and(|error| error.contains(absent)),
+		"an absent column does not fail by its name",
+	);
 
 	Ok(())
 }
