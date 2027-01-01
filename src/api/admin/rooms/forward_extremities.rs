@@ -16,9 +16,10 @@ type Extremities = SmallVec<[OwnedEventId; 1]>;
 
 /// # `GET /_synapse/admin/v1/rooms/{room_id_or_alias}/forward_extremities`
 ///
-/// Lists the room's forward extremities. `received_ts` stands in as the event's
-/// `origin_server_ts` (arrival time is not stored) and `state_group` is the
-/// event's state hash or null.
+/// Lists the room's forward extremities.
+///
+/// `received_ts` is the event's `origin_server_ts`, as arrival time is not stored,
+/// and `state_group` is the handle of the state before the event, or null.
 pub(crate) async fn admin_get_forward_extremities_route(
 	State(services): State<crate::State>,
 	body: Ruma<GetRequest>,
@@ -87,8 +88,10 @@ async fn forward_extremity(services: &crate::State, event_id: &EventId) -> Forwa
 	forward_extremity_row(event_id, depth, received_ts, shortstatehash.ok())
 }
 
-/// Assembles a forward-extremity row. `state_group` carries the event's state
-/// hash when it fits `UInt`, else null; `depth` and `received_ts` pass through.
+/// Assembles a forward-extremity row.
+///
+/// `state_group` carries the handle of the state before the event when it fits
+/// `UInt`, else null; `depth` and `received_ts` pass through.
 fn forward_extremity_row(
 	event_id: &EventId,
 	depth: UInt,
@@ -111,7 +114,7 @@ mod tests {
 	use super::forward_extremity_row;
 
 	#[test]
-	fn state_group_is_the_state_hash_when_it_fits() {
+	fn state_group_is_the_state_handle_when_it_fits() {
 		let row =
 			forward_extremity_row(event_id!("$abc:example.org"), uint!(7), uint!(1000), Some(42));
 
@@ -123,7 +126,7 @@ mod tests {
 	}
 
 	#[test]
-	fn state_group_is_null_when_the_hash_overflows_uint() {
+	fn state_group_is_null_when_the_handle_overflows_uint() {
 		let row = forward_extremity_row(
 			event_id!("$abc:example.org"),
 			uint!(0),
