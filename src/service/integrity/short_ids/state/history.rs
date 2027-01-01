@@ -25,19 +25,12 @@ use tuwunel_matrix::{
 };
 
 use super::{
-	CompressedState, Diff, Identity, Mapping, Materialized, Projection, Services, apply, claim,
-	identity, layer, lookup, materialize, project, project_entry, row, short_of, statekey,
+	CompressedState, CompressedStateEvent, Diff, Identity, Mapping, Materialized, Projection,
+	Services, apply, claim, compress_state_event, identity, layer, lookup, materialize,
+	parse_compressed_state_event, project, project_entry, row, short_of, statekey,
 	visit as visit_state,
 };
-use crate::{
-	integrity::ScanExt,
-	rooms::{
-		state::event_row::State as EventState,
-		state_compressor::{
-			CompressedStateEvent, compress_state_event, parse_compressed_state_event,
-		},
-	},
-};
+use crate::{integrity::ScanExt, rooms::state::event_row::State as EventState};
 
 type Anchors = BTreeMap<u64, Vec<u64>>;
 type Auth = BTreeMap<OwnedEventId, AuthEvents>;

@@ -12,9 +12,9 @@ use super::{
 };
 use crate::{
 	Services,
-	integrity::short_ids::state::Diff,
+	integrity::short_ids::state::{Diff, parse_compressed_state_event},
 	migrations::manifold::tests::config,
-	rooms::{manifold::key::encoded_cmp, state_compressor::parse_compressed_state_event},
+	rooms::manifold::key::encoded_cmp,
 	test_utils::{failed_read, fixture, text},
 };
 

@@ -8,7 +8,7 @@
 mod tests;
 
 use std::{
-	collections::{BTreeSet, HashMap},
+	collections::HashMap,
 	fmt::{Debug, Write},
 	sync::{Arc, Mutex},
 };
@@ -18,9 +18,7 @@ use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
 use lru_cache::LruCache;
 use ruma::{EventId, OwnedEventId, RoomId};
 use tuwunel_core::{
-	Result,
-	arrayvec::ArrayVec,
-	at, checked, err, expected, implement,
+	Result, at, checked, err, expected, implement,
 	result::NotFound,
 	utils,
 	utils::{
@@ -33,9 +31,14 @@ use tuwunel_core::{
 use tuwunel_database::{Map, Txn};
 use tuwunel_matrix::room::state::resolution::StateMap;
 
-use crate::rooms::{
-	manifold::Change,
-	short::{ShortEventId, ShortId, ShortStateHash, ShortStateKey},
+use crate::{
+	integrity::short_ids::state::{
+		CompressedState, CompressedStateEvent, compress_state_event, parse_compressed_state_event,
+	},
+	rooms::{
+		manifold::Change,
+		short::{ShortStateHash, ShortStateKey},
+	},
 };
 
 const CACHED_STATES_PER_CORE: u32 = 100;
@@ -126,18 +129,6 @@ pub struct Delta {
 
 type StateInfoLruCache = LruCache<ShortStateHash, ShortStateInfoVec>;
 type ShortStateInfoVec = Vec<ShortStateInfo>;
-
-/// Ordered set of compressed state-key and event-ID pairs.
-///
-/// Ordering makes hashing, differences, and persistent serialization
-/// deterministic for the same logical state.
-pub type CompressedState = BTreeSet<CompressedStateEvent>;
-
-/// Fixed-width encoding of one short state key and short event ID.
-///
-/// The first eight big-endian bytes hold the state key and the remaining eight
-/// hold the event ID.
-pub type CompressedStateEvent = [u8; 2 * size_of::<ShortId>()];
 
 #[async_trait]
 impl crate::Service for Service {
@@ -710,41 +701,6 @@ pub(crate) fn save_statediff(
 	}
 
 	txn.insert_raw(&self.db.shortstatehash_statediff, shortstatehash.to_be_bytes(), value);
-}
-
-/// Packs a short state key and short event ID into one compressed record.
-///
-/// Both IDs use big-endian encoding so byte ordering follows numeric ordering.
-#[inline]
-#[must_use]
-pub(crate) fn compress_state_event(
-	shortstatekey: ShortStateKey,
-	shorteventid: ShortEventId,
-) -> CompressedStateEvent {
-	const SIZE: usize = size_of::<CompressedStateEvent>();
-
-	let mut v = ArrayVec::<u8, SIZE>::new();
-	v.extend(shortstatekey.to_be_bytes());
-	v.extend(shorteventid.to_be_bytes());
-	v.as_ref()
-		.try_into()
-		.expect("failed to create CompressedStateEvent")
-}
-
-/// Unpacks a compressed state record into its two short IDs.
-///
-/// This is the inverse of [`compress_state_event`].
-#[inline]
-#[must_use]
-pub(crate) fn parse_compressed_state_event(
-	compressed_event: CompressedStateEvent,
-) -> (ShortStateKey, ShortEventId) {
-	use utils::u64_from_u8;
-
-	let shortstatekey = u64_from_u8(&compressed_event[0..size_of::<ShortStateKey>()]);
-	let shorteventid = u64_from_u8(&compressed_event[size_of::<ShortStateKey>()..]);
-
-	(shortstatekey, shorteventid)
 }
 
 #[inline]

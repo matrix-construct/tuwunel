@@ -18,14 +18,14 @@ use crate::{
 	integrity::short_ids::{
 		identity::{Identities, census as census_identities},
 		state::{
-			Absences, Census, Mapping, Parents, Projection, Scanned, apply, census, decode,
-			depth,
+			Absences, Census, CompressedState, Mapping, Parents, Projection, Scanned, apply,
+			census, decode, depth,
 			history::{allowed, read_error, references as history_references},
 			index, mapping, materialize, presence, scan,
 		},
 	},
 	migrations::{injectivity::SUPERSEDED, markers::stamp as stamp_marker},
-	rooms::{state::event_row::State as EventState, state_compressor::CompressedState},
+	rooms::state::event_row::State as EventState,
 	test_utils::{fixture, pdu_id},
 };
 

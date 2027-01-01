@@ -76,12 +76,12 @@ use self::event_row::State;
 use crate::test_utils::Fault;
 use crate::{
 	globals::Permit,
-	integrity::undecodable,
+	integrity::{short_ids::state::CompressedState, undecodable},
 	rooms::{
 		manifold::Prepared,
 		short::{ShortEventId, ShortStateHash},
 		state_accessor::Resolved,
-		state_compressor::{CompressedState, Delta, ShortStateInfo},
+		state_compressor::{Delta, ShortStateInfo},
 		timeline::Mapped,
 	},
 	services::OnceServices,

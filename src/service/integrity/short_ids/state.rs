@@ -15,6 +15,7 @@ use tuwunel_core::{
 		BoolExt, IterStream, TryReadyExt,
 		result::NotFound,
 		stream::{TryBroadbandExt, TryWidebandExt},
+		u64_from_u8,
 	},
 };
 use tuwunel_database::{Database, SEP, keyval::ValBuf};
@@ -28,9 +29,7 @@ use super::{
 use crate::{
 	Services,
 	integrity::ScanExt,
-	rooms::state_compressor::{
-		CompressedState, CompressedStateEvent, compress_state_event, parse_compressed_state_event,
-	},
+	rooms::short::{ShortEventId, ShortId, ShortStateKey},
 };
 
 pub(crate) mod history;
@@ -43,6 +42,18 @@ type Observations = [Option<Observation>; 2];
 type Observation = (Shape, u64, Reason);
 pub(crate) type Materialized = Option<(ValBuf, CompressedState)>;
 type Found = SmallVec<[Finding; 1]>;
+
+/// Ordered set of compressed state-key and event-ID pairs.
+///
+/// Ordering makes hashing, differences, and persistent serialization
+/// deterministic for the same logical state.
+pub(crate) type CompressedState = BTreeSet<CompressedStateEvent>;
+
+/// Fixed-width encoding of one short state key and short event ID.
+///
+/// The first eight big-endian bytes hold the state key and the remaining eight
+/// hold the event ID.
+pub(crate) type CompressedStateEvent = [u8; 2 * size_of::<ShortId>()];
 
 pub(crate) struct Mapping {
 	pub(crate) aliases: Aliases,
@@ -581,6 +592,36 @@ fn project_entry(
 	let (event, _) = projection.events.resolve(event)?;
 
 	Some(compress_state_event(key, event))
+}
+
+/// Packs a short state key and short event ID into one compressed record.
+///
+/// Both IDs use big-endian encoding so byte ordering follows numeric ordering.
+#[inline]
+#[must_use]
+pub(crate) fn compress_state_event(
+	shortstatekey: ShortStateKey,
+	shorteventid: ShortEventId,
+) -> CompressedStateEvent {
+	[shortstatekey, shorteventid]
+		.map(u64::to_be_bytes)
+		.as_flattened()
+		.try_into()
+		.expect("failed to create CompressedStateEvent")
+}
+
+/// Unpacks a compressed state record into its two short IDs.
+///
+/// This is the inverse of [`compress_state_event`].
+#[inline]
+#[must_use]
+pub(crate) fn parse_compressed_state_event(
+	compressed_event: CompressedStateEvent,
+) -> (ShortStateKey, ShortEventId) {
+	let shortstatekey = u64_from_u8(&compressed_event[0..size_of::<ShortStateKey>()]);
+	let shorteventid = u64_from_u8(&compressed_event[size_of::<ShortStateKey>()..]);
+
+	(shortstatekey, shorteventid)
 }
 
 #[implement(Mapping)]

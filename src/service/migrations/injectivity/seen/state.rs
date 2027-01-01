@@ -23,8 +23,8 @@ use crate::{
 		short_ids::{
 			identity::{Identities, census as census_identities},
 			state::{
-				Aliases, Mapping, Materialized, Parents, Projection, ancestors, claim, decode,
-				depth, descendants, fetch,
+				Aliases, CompressedState, Mapping, Materialized, Parents, Projection, ancestors,
+				claim, decode, depth, descendants, fetch,
 				history::{
 					References as Historical, references as history_references,
 					target as historical_target,
@@ -34,7 +34,6 @@ use crate::{
 		},
 	},
 	migrations::clear::clear_column,
-	rooms::state_compressor::CompressedState,
 };
 
 pub(super) mod gc;

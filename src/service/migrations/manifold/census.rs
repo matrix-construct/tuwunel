@@ -29,11 +29,16 @@ use tuwunel_database::{Cbor, deserialize_from_slice};
 use super::legacy::{Layer, Legacy, first_visit};
 use crate::{
 	Services,
-	integrity::{ScanExt, short_ids::short_of},
+	integrity::{
+		ScanExt,
+		short_ids::{
+			short_of,
+			state::{compress_state_event, parse_compressed_state_event},
+		},
+	},
 	rooms::{
 		short::{ShortStateHash, ShortStateKey},
 		state::event_row::State as EventState,
-		state_compressor::{compress_state_event, parse_compressed_state_event},
 		timeline::Unread,
 	},
 	sync::Connection,
