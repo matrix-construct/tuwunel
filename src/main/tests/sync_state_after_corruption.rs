@@ -2,10 +2,7 @@
 
 use serde_json::{Value, json};
 use tuwunel_core::{Err, Result, err, ruma::OwnedRoomId};
-use tuwunel_service::{
-	Services,
-	rooms::{short::ShortStateHash, state_accessor::Route},
-};
+use tuwunel_service::{Services, rooms::short::ShortStateHash};
 
 use self::{
 	client::{Client, register},
@@ -270,23 +267,13 @@ fn assert_empty_requested_field(response: &Value, room_id: &OwnedRoomId, field: 
 	Ok(())
 }
 
-/// Removes the row that a state is read from, in the store that holds it.
+/// Removes the row that resolves a state's handle.
 ///
 /// The caches go too, since a state read before is kept there.
 async fn damage_state(services: &Services, shortstatehash: ShortStateHash) -> Result {
-	let route = services
-		.state_accessor
-		.route(shortstatehash)
-		.await?;
-
-	let map = match route {
-		| Route::Legacy(_) => "shortstatehash_statediff",
-		| Route::Manifold(_) => "shortstatehash_statemeta",
-	};
-
 	services
 		.db
-		.get(map)?
+		.get("shortstatehash_statemeta")?
 		.remove(&shortstatehash.to_be_bytes());
 
 	services.clear_cache().await;

@@ -1,26 +1,27 @@
 use std::sync::Arc;
 
-use futures::{StreamExt, TryFutureExt};
+use futures::StreamExt;
 use ruma::{OwnedEventId, RoomId, event_id, events::StateEventType, room_id};
 use tuwunel_core::{Result, config::Figment, utils::IterStream};
 use tuwunel_matrix::{EventTypeExt, room::state::resolution::StateMap};
 
-use super::{Store, damage_state, save_room_state_in};
+use super::{damage_state, save_room_state};
 use crate::{
 	Services,
 	rooms::{
-		manifold::At, short::ShortStateHash, state_compressor::CompressedState, timeline::Mapped,
+		manifold::{At, tests::version_of},
+		short::ShortStateHash,
+		state_compressor::CompressedState,
 	},
-	test_utils::{compress_state, fixture, full_state},
+	test_utils::{compress_state, fixture, full_state, missed},
 };
 
-/// Either store holds a saved state under the handle its room points at.
+/// A saved state is its room's current version, stored once.
 ///
-/// One state is saved in a room of each store, one of its state keys a prefix
-/// of another, and an empty one in a third room. Damage to one room's state
-/// leaves the others' whole.
+/// One state is saved with a state key that is a prefix of another, and an empty
+/// one in a second room. Damage to the first leaves the other whole.
 #[tokio::test]
-async fn room_state_saves_to_either_store() -> Result {
+async fn room_state_saves_as_a_version() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
@@ -42,76 +43,46 @@ async fn room_state_saves_to_either_store() -> Result {
 		.await;
 
 	let expected: StateMap<OwnedEventId> = cells
-		.iter()
-		.map(|&(ref kind, state_key, event_id)| {
-			(kind.with_state_key(state_key), event_id.to_owned())
-		})
+		.into_iter()
+		.map(|(kind, state_key, event_id)| (kind.with_state_key(state_key), event_id.to_owned()))
 		.collect();
 
-	let state = Arc::new(state);
-	let empty = StateMap::new();
-	let legacy_room = room_id!("!legacy:localhost");
-	let chain_room = room_id!("!chain:localhost");
-	let empty_room = room_id!("!empty:localhost");
-	let snapshot = saved(services, Store::Legacy, legacy_room, &state).await?;
-	let version = saved(services, Store::Manifold, chain_room, &state).await?;
-	let first = saved(services, Store::Manifold, empty_room, &Arc::default()).await?;
+	let whole = saved(services, room_id!("!whole:localhost"), Arc::new(state)).await?;
+	let empty = saved(services, room_id!("!empty:localhost"), Arc::default()).await?;
 
-	let whole = services
-		.state_accessor
-		.room_state_checked(legacy_room)
-		.await?;
+	assert_eq!(full_state(services, whole).await?, expected, "the state as it was saved");
 
-	assert!(matches!(whole, Mapped::Event(_)), "the snapshot is readable");
+	damage_state(services, whole);
 
-	damage_state(services, snapshot).await?;
+	let damaged = full_state(services, whole).await;
 
-	let damaged = services
-		.state_accessor
-		.room_state_checked(legacy_room)
-		.await?;
-
-	assert!(matches!(damaged, Mapped::Damaged), "the snapshot is damaged");
-	assert_eq!(full_state(services, version).await?, expected, "and the version is not");
-
-	damage_state(services, version).await?;
-
-	assert!(full_state(services, version).await.is_err(), "the version is damaged");
-	assert_eq!(full_state(services, first).await?, empty, "and the empty one is not");
+	assert!(missed(&damaged), "a damaged state still reads: {damaged:?}");
+	assert_eq!(full_state(services, empty).await?, StateMap::new(), "the other room's state");
 
 	Ok(())
 }
 
-/// Saves a state as a room's current one in `store`, and checks what is there.
+/// Saves a state as a room's current one, and checks what is there.
 ///
-/// The room points at the handle returned, which is in that store alone. Saving
-/// the state again returns the same one.
+/// The room points at the handle returned, a version of its chain. Saving the
+/// state again returns the same one.
 async fn saved(
 	services: &Services,
-	store: Store,
 	room_id: &RoomId,
-	state: &Arc<CompressedState>,
+	state: Arc<CompressedState>,
 ) -> Result<ShortStateHash> {
-	let handle = save_room_state_in(services, store, room_id, state.clone()).await?;
-	let again = save_room_state_in(services, store, room_id, state.clone()).await?;
-	let placed = store
-		.eq(&Store::Manifold)
-		.then_some(At::Chain(handle));
-
+	let handle = save_room_state(services, room_id, state.clone()).await?;
+	let again = save_room_state(services, room_id, state).await?;
 	let pointer = services
 		.state
 		.get_room_shortstatehash(room_id)
 		.await?;
 
-	let at = services
-		.manifold
-		.resolve(handle)
-		.map_ok(|version| version.map(|version| version.at))
-		.await?;
+	let version = version_of(&services.manifold, handle).await?;
 
-	assert_eq!(again, handle, "{store:?}: an equal state is saved once");
-	assert_eq!(pointer, handle, "{store:?}: the room points at its state");
-	assert_eq!(at, placed, "{store:?}: the state is in its store alone");
+	assert_eq!(again, handle, "an equal state is saved once");
+	assert_eq!(pointer, handle, "the room points at its state");
+	assert_eq!(version.at, At::Chain(handle), "the state is a version of the room's chain");
 
 	Ok(handle)
 }

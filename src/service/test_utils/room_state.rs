@@ -1,4 +1,7 @@
-//! Seeds, damages and counts room state in the store the live writers use.
+//! Seeds, damages and counts room state.
+//!
+//! The states are versions, as the live writers store them. One helper stores a
+//! legacy snapshot instead, under a handle without a version.
 
 #[cfg(test)]
 mod tests;
@@ -16,9 +19,9 @@ use tuwunel_core::{
 use tuwunel_database::{Interfix, keyval::KeyBuf, serialize_key};
 use tuwunel_matrix::{TypeStateKey, room::state::resolution::StateMap};
 
-use super::{ExpectedRow, alice, set_room_state, store_state_event};
+use super::{ExpectedRow, alice, store_state_event};
 use crate::{
-	Service as _, Services,
+	Services,
 	migrations::manifold::legacy::encode::snapshot as encode_snapshot,
 	rooms::{
 		manifold::{
@@ -26,27 +29,9 @@ use crate::{
 			meta::{Key as MetaKey, Meta},
 		},
 		short::ShortStateHash,
-		state_accessor::Route,
 		state_compressor::{CompressedState, parse_compressed_state_event},
 	},
 };
-
-/// A store a room's state is kept in.
-///
-/// A writer refuses a room whose current state is in the other store.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Store {
-	/// Whole states compressed as snapshots, each a delta over another.
-	Legacy,
-
-	/// Versions of a room's state, each holding the cells it changed.
-	Manifold,
-}
-
-/// The store the live writers use.
-///
-/// A room that a test writes to after seeding it has its state here.
-pub(crate) const LIVE_STORE: Store = Store::Manifold;
 
 // Far above any count a test store reaches, so no version takes it.
 const UNPLACED: ShortStateHash = 1 << 39;
@@ -92,17 +77,47 @@ pub(crate) async fn save_event_state(
 	Ok(shortstatehash)
 }
 
-/// Saves a full state and makes it the room's current state, in the live
-/// writers' store.
+/// Saves a full state as the next version of the room's chain.
 ///
-/// The state is stored before the room's pointer moves to it, or with it, and
-/// its short state hash comes back.
+/// The version and the room's pointer are one write. A state equal to the
+/// room's current one gets no version, and the current handle comes back.
 pub(crate) async fn save_room_state(
 	services: &Services,
 	room_id: &RoomId,
 	state: Arc<CompressedState>,
 ) -> Result<ShortStateHash> {
-	save_room_state_in(services, LIVE_STORE, room_id, state).await
+	let entries = || {
+		state
+			.iter()
+			.copied()
+			.map(parse_compressed_state_event)
+	};
+
+	let keys: Vec<_> = services
+		.short
+		.multi_get_statekey_from_short(entries().map(at!(0)).stream())
+		.try_collect()
+		.await?;
+
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let Prepared { tail, version } = services
+		.manifold
+		.prepare_full(room_id, keys.iter().zip(entries().map(at!(1))))
+		.await?;
+
+	let Some(version) = version else {
+		return Ok(tail.expect("a room without state always gets a version"));
+	};
+
+	let (txn, Staged { handles, count }) = services
+		.manifold
+		.stage_chain(services.db.txn(), room_id, once(version), &state_lock)
+		.await?;
+
+	txn.execute();
+	drop(count);
+
+	Ok(handles[0])
 }
 
 /// Stores a state of a room as a legacy snapshot alone, and returns its handle.
@@ -136,26 +151,11 @@ pub(crate) async fn store_unplaced_state(
 	Ok(UNPLACED)
 }
 
-/// Damages a state in the store that holds it, for a checked read to report.
+/// Damages a state for a read to report.
 ///
-/// A snapshot's delta is cut short, which a live read would panic on, and a
-/// version loses the row its handle is resolved by.
-pub(crate) async fn damage_state(services: &Services, shortstatehash: ShortStateHash) -> Result {
-	let route = services
-		.state_accessor
-		.route(shortstatehash)
-		.await?;
-
-	let key = shortstatehash.to_be_bytes();
-
-	match route {
-		| Route::Legacy(_) => services.db["shortstatehash_statediff"].insert(&key, [0; 4]),
-		| Route::Manifold(_) => services.db["shortstatehash_statemeta"].remove(&key),
-	}
-
-	services.state_compressor.clear_cache().await;
-
-	Ok(())
+/// Its handle loses the row that resolves it to a version.
+pub(crate) fn damage_state(services: &Services, shortstatehash: ShortStateHash) {
+	services.db[META].remove(&shortstatehash.to_be_bytes());
 }
 
 /// Reports whether a read gave one item, the failure [`missed`] reports.
@@ -212,15 +212,10 @@ where
 	state
 }
 
-/// The map that gains a row for each new state, in the live writers' store.
+/// The map that gains a row for each new state.
 ///
 /// The row's key is the state's handle.
-pub(crate) const fn handle_map() -> &'static str {
-	match LIVE_STORE {
-		| Store::Legacy => "shortstatehash_statediff",
-		| Store::Manifold => "shortstatehash_statemeta",
-	}
-}
+pub(crate) const fn handle_map() -> &'static str { META }
 
 /// Counts the rows of each map that holds state contents, in both stores.
 ///
@@ -295,78 +290,4 @@ fn handles(
 
 			Ok(own)
 		})
-}
-
-async fn save_room_state_in(
-	services: &Services,
-	store: Store,
-	room_id: &RoomId,
-	state: Arc<CompressedState>,
-) -> Result<ShortStateHash> {
-	match store {
-		| Store::Legacy => save_legacy_room_state(services, room_id, state).await,
-		| Store::Manifold => save_manifold_room_state(services, room_id, &state).await,
-	}
-}
-
-/// Saves a full state as a snapshot and makes it the room's current state.
-///
-/// For a test of the snapshots themselves, whatever store the live writers use.
-pub(crate) async fn save_legacy_room_state(
-	services: &Services,
-	room_id: &RoomId,
-	state: Arc<CompressedState>,
-) -> Result<ShortStateHash> {
-	let shortstatehash = services
-		.state_compressor
-		.save_state(room_id, state)
-		.await?
-		.shortstatehash;
-
-	set_room_state(services, room_id, shortstatehash).await;
-
-	Ok(shortstatehash)
-}
-
-/// Saves a full state as the next version of the room's chain.
-///
-/// The version and the room's pointer are one write. A state equal to the
-/// room's current one gets no version, and the current handle comes back.
-async fn save_manifold_room_state(
-	services: &Services,
-	room_id: &RoomId,
-	state: &CompressedState,
-) -> Result<ShortStateHash> {
-	let entries = || {
-		state
-			.iter()
-			.copied()
-			.map(parse_compressed_state_event)
-	};
-
-	let keys: Vec<_> = services
-		.short
-		.multi_get_statekey_from_short(entries().map(at!(0)).stream())
-		.try_collect()
-		.await?;
-
-	let state_lock = services.state.mutex.lock(room_id).await;
-	let Prepared { tail, version } = services
-		.manifold
-		.prepare_full(room_id, keys.iter().zip(entries().map(at!(1))))
-		.await?;
-
-	let Some(version) = version else {
-		return Ok(tail.expect("a room without state always gets a version"));
-	};
-
-	let (txn, Staged { handles, count }) = services
-		.manifold
-		.stage_chain(services.db.txn(), room_id, once(version), &state_lock)
-		.await?;
-
-	txn.execute();
-	drop(count);
-
-	Ok(handles[0])
 }

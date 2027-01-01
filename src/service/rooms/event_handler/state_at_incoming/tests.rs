@@ -103,7 +103,7 @@ async fn a_fork_state_failure_is_kept_apart_from_its_chain_failure() -> Result {
 		"a chain of an unknown room version is not the chain's failure"
 	);
 
-	damage_state(services, sstatehash).await?;
+	damage_state(services, sstatehash);
 
 	let unloaded = fork(&RoomVersionId::V11).await?;
 

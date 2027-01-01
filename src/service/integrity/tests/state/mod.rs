@@ -53,7 +53,7 @@ async fn checks_report_a_truncated_state_diff() -> Result {
 		.get_room_shortstatehash(room)
 		.await?;
 
-	damage_state(services, shortstatehash).await?;
+	damage_state(services, shortstatehash);
 	assert_malformed(services).await
 }
 

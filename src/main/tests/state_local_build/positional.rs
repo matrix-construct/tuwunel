@@ -7,10 +7,7 @@ use tuwunel_core::{
 use tuwunel_matrix::{
 	EventTypeExt, pdu::into_outgoing_federation, room::state::resolution::StateMap,
 };
-use tuwunel_service::{
-	Services,
-	rooms::{short::ShortStateHash, state_accessor::Route},
-};
+use tuwunel_service::{Services, rooms::short::ShortStateHash};
 
 use super::{
 	helpers::{
@@ -226,29 +223,9 @@ async fn replace_state_before_without(
 		.filter(|(key, _)| *key != selected)
 		.collect();
 
-	match services
-		.state_accessor
-		.route(shortstatehash)
-		.await?
-	{
-		| Route::Legacy(_) => {
-			let compressed = services
-				.state_compressor
-				.compress_state_map(&state)
-				.await?;
+	let reduced = store_side_state(services, room_id, shortstatehash, &state).await?;
 
-			services
-				.state
-				.set_event_state(event_id, room_id, compressed)
-				.await
-				.map(drop)
-		},
-		| Route::Manifold(_) => {
-			let reduced = store_side_state(services, room_id, shortstatehash, &state).await?;
-
-			record_state_before(services, event_id, reduced).await
-		},
-	}
+	record_state_before(services, event_id, reduced).await
 }
 
 /// Stores a state as a side version over a version of the room's chain.
