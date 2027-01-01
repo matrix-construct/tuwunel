@@ -569,9 +569,7 @@ fn live_threads_from<'a>(
 		.rev_raw_stream_from(&current)
 		.ignore_err()
 		.map(|(key, root_id)| (RawPduId::from(key), RawPduId::from(root_id)))
-		.ready_take_while(move |(activity_id, _)| {
-			activity_id.shortroomid() == current.shortroomid()
-		})
+		.ready_take_while(move |(activity_id, _)| activity_id.is_room_eq(current))
 		.wide_filter_map(move |(activity_id, root_id)| {
 			self.live_thread(requester, participated, activity_id, root_id)
 		})

@@ -61,6 +61,16 @@ impl RawId {
 	#[must_use]
 	pub fn is_room_eq(self, other: Self) -> bool { self.shortroomid() == other.shortroomid() }
 
+	/// Checks whether this raw PDU key belongs to the room of a short ID.
+	///
+	/// Only the leading compact room identifier is compared, as in
+	/// [`Self::is_room_eq`].
+	#[inline]
+	#[must_use]
+	pub fn is_in_room(self, shortroomid: ShortRoomId) -> bool {
+		self.shortroomid() == shortroomid.to_be_bytes()
+	}
+
 	/// Decodes the timeline count stored in this raw key.
 	///
 	/// Normal and backfilled layouts are converted to the corresponding `Count`

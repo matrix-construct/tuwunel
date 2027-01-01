@@ -188,7 +188,7 @@ async fn target(
 			}
 		})?;
 
-	let target = if id.shortroomid() == shortroomid.to_be_bytes() {
+	let target = if id.is_in_room(shortroomid) {
 		Target::Stored(id)
 	} else {
 		Target::Elsewhere

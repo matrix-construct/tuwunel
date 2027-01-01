@@ -101,7 +101,7 @@ pub async fn add_typed_relation<E: Event>(
 		return;
 	};
 
-	let same_room = parent_id.shortroomid() == shortroomid.to_be_bytes();
+	let same_room = parent_id.is_in_room(shortroomid);
 	let (true, parent_count @ PduCount::Normal(_)) = (same_room, parent_id.pdu_count()) else {
 		return;
 	};

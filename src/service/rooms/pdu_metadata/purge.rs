@@ -187,7 +187,7 @@ pub(crate) async fn typed_relation_key(&self, pdu_id: PduId, pdu: &Pdu) -> Resul
 		return Ok(Derived::UnreadableParent(parent));
 	};
 
-	if parent_id.shortroomid() != pdu_id.shortroomid.to_be_bytes() {
+	if !parent_id.is_in_room(pdu_id.shortroomid) {
 		return Ok(Derived::Unindexed);
 	}
 
