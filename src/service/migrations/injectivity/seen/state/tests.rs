@@ -29,6 +29,8 @@ use crate::{
 	test_utils::{fixture, pdu_id},
 };
 
+mod recovery;
+
 #[test]
 fn strict_framing_and_actual_parentless_semantics() {
 	for invalid in [vec![0; 7], words(&[0, 0]), words(&[0, 1]), words(&[0, 0, 0, 2]), vec![0; 9]]
