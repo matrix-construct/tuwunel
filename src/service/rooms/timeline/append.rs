@@ -549,9 +549,7 @@ where
 	drop(counters);
 
 	// After the commit, so an event that never commits clears nothing.
-	if let Some(reset) = reset {
-		self.services.pusher.clear_covered_pushes(reset);
-	}
+	self.services.pusher.clear_covered_pushes(reset);
 
 	drop(insert_lock);
 

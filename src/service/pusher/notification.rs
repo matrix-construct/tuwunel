@@ -100,7 +100,7 @@ pub async fn reset_notification_counts_for_thread(
 		.execute();
 
 	drop(counters);
-	self.clear_covered_pushes(reset);
+	self.clear_covered_pushes(Some(reset));
 }
 
 /// Stages a reset into a write whose caller holds the user's notification
@@ -234,13 +234,16 @@ async fn stage_thread_sweeps(&self, txn: Txn, user_id: &UserId, room_id: &RoomId
 /// Drops the suppressed pushes a committed reset covers: those of the room
 /// older than its stamp.
 ///
-/// A self-membership event at the stamp keeps its alert. A thread reset drops
-/// none, since the queue is kept per room.
+/// A self-membership event at the stamp keeps its alert. Without a reset nothing
+/// is dropped. A thread reset drops nothing either, since the queue is kept per
+/// room.
 #[implement(super::Service)]
-pub fn clear_covered_pushes(&self, Reset { user_id, room_id, thread, stamp }: Reset<'_>) {
-	if matches!(thread, ReceiptThread::Thread(_)) {
+pub fn clear_covered_pushes(&self, reset: Option<Reset<'_>>) {
+	let Some(Reset { user_id, room_id, stamp, .. }) =
+		reset.filter(|reset| !matches!(reset.thread, ReceiptThread::Thread(_)))
+	else {
 		return;
-	}
+	};
 
 	let removed = self.clear_suppressed_room(user_id, room_id, PduCount::Normal(stamp));
 
