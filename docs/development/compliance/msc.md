@@ -1,58 +1,43 @@
 # Tuwunel MSC Implementation Status
 
+How much of each Matrix spec change proposal (MSC) Tuwunel implements, one row for each proposal that asks something of a homeserver. Proposals with nothing to score are listed under [Out of scope](#out-of-scope).
+
 ## Columns
 
-- **Inv**: inventory status (matrix-spec-proposals state). One of
-  `merged`, `open`, `closed`, `unknown`.
-- **Status**: ✅ `yes` / 🟨 `partial` / 🟥 `no` / ⬛ `n/a` /
-  ❔ `?` (never assessed; a question not yet asked, which is
-  not the same claim as `no`),
-  followed by a confidence glyph (● high / ◐ med / ○ low /
-  · unknown) that reflects confidence in the assessment, not
-  in the implementation.
-- **Impl**: two percentages, `correct/impl`, e.g. `70/80`.
-  - **correct**: the share Tuwunel adheres to correctly.
-  - **impl**: the share with any code path attempting adherence,
-    so `correct` never exceeds `impl`. Either may be `?`.
-  - **denominator**: the MSC's homeserver-applicable scope, the
-    requirements a homeserver itself must satisfy.
-  - **requirement**: any requirement-shaped statement, not just
-    MUST/SHOULD. Proposals are loosely normative, so "the server
-    returns X" and "this field is added to Y" both count.
-- ⚙️ in the Status cell: a default of Tuwunel turns off, or
-  changes, something the MSC asks for. The note names the setting.
-  A default never moves a score: the percentages say what the
-  server does once that setting follows the MSC.
-- 🤝 in the Status cell: doing what the MSC says would break
-  software in use. The row is scored on what that software needs,
-  and the note says what would break.
+**Status** shows a box for the verdict, a dot for the confidence in it, and then any marks that apply.
+
+| Glyph | Meaning |
+|---|---|
+| ✅&nbsp;`yes` | Implemented: both percentages under **Impl** are 80 or more. The note names any gaps that remain. |
+| 🟨&nbsp;`partial` | Partly implemented: at least one of the two percentages is below 80. The note says what is missing. |
+| 🟥&nbsp;`no` | Not implemented, or too little of it to count as `partial`. |
+| ⬛&nbsp;`n/a` | Out of scope: the proposal asks nothing of a homeserver, or another one has replaced it and Tuwunel does not implement it. |
+| ⚙️ | A setting's default turns off or changes something the proposal asks for. The note names the setting. |
+| 🤝 | Following the proposal would break software in use (see the note). The score is based on what that software needs. |
+| ● | High confidence: the code or a test settles the answer, or a thorough search showed it is absent. |
+| ◐ | Medium confidence: the code that decides the verdict was read, but no test confirms it. |
+| ○ | Low confidence: the verdict is inferred, and no single place shows it. |
+
+- **Impl**: two percentages, shown as `correct/impl`, of what the proposal asks of a homeserver. `impl` is the share Tuwunel has code for, and `correct` is the share it does as written. A `?` is a share nobody has worked out.
 - **MSC**: the number links to the proposal's pull request.
-- **Note**: what works, what is missing and what works differently.
-  Words in it link to the lines of the proposal and of Tuwunel's
-  source code that they are about. Hovering over a link says which.
-- **Spec**: the Matrix spec version that first published the MSC,
-  in the [Spec compliance gaps](#spec-compliance-gaps) section
-  only. `1.0` is the spec before `1.1`, when each API carried its
-  own version. `next` is merged but in no release yet; the newest
-  release is `1.20`. `none` was merged before `1.1` and has
-  been in no release since.
+- **Note**: what works, what is missing and what works differently. Words in it link to the proposal's own wording and to Tuwunel's source code. Hovering over a link says which.
+- **Spec**: the release of the specification that first had the proposal, in [Spec compliance gaps](#spec-compliance-gaps) only. `1.0` is the specification before `1.1`, when each API had its own version. `next` is merged but not released yet; the newest release is `1.20`. `none` was merged before `1.1` and has been in no release since.
+- **State**: a proposal is `merged` into the specification, still `open`, or `closed` without being merged.
+
+These rules keep the scores comparable:
+
+- A setting's default never changes a score. Scores reflect what the server does once the setting is made to follow the proposal.
+- Only what a proposal asks of a homeserver counts. Parts written for other software are left out.
+- Every statement about what the server does counts, not only one that says MUST or SHOULD, because proposals are loosely worded.
 
 ## Counts
 
-| ✅ `yes` | 🟨 `part` | 🟥 `no` | ⬛ `n/a` | total |
-|---:|---:|---:|---:|---:|
-| 326 | 60 | 427 | 317 | 1130 |
-
-39 rows are marked ⚙️: a setting has to change from its
-default before the server does all that the row scores.
-
-### Status by inventory bucket
-
-| Inv | yes | part | no | n/a | total |
-|---|---|---|---|---|---|
-| merged | 203 | 15 | 8 | 59 | 285 |
-| open | 86 | 30 | 332 | 181 | 629 |
-| closed | 37 | 15 | 87 | 77 | 216 |
+| State | total | ✅ `yes` | 🟨 `part` | 🟥 `no` | ⚙️ | 🤝 |
+|---|---:|---:|---:|---:|---:|---:|
+| Merged | 226 | 203 | 15 | 8 | 29 | 5 |
+| Open | 448 | 86 | 30 | 332 | 8 | 0 |
+| Closed | 139 | 37 | 15 | 87 | 2 | 0 |
+| **All** | 813 | 326 | 60 | 427 | 39 | 5 |
 
 ## Merged
 
@@ -925,15 +910,18 @@ in the [Out of scope](#out-of-scope) section.
 
 ## Out of scope
 
-MSCs marked `n/a`: the homeserver-applicable scope is empty
-(addressed to an identity server, integration manager, widget or
-client only, or governance/process), or the MSC is unimplemented and
-superseded by another MSC. Scope is a property of the proposal, not
-of what Tuwunel has chosen to build. Listed here for
-audit; the `Inv` column carries each row's inventory bucket in
-place of the (uniformly empty) `Impl` cell.
+These proposals are written for something else, such as clients, widgets or
+identity servers, or for how Matrix is run. Others have been replaced by a
+later proposal, and Tuwunel does not implement them.
 
-| MSC | Status | Inv | Title | Note |
+| State | in scope | ⬛ `n/a` | total |
+|---|---:|---:|---:|
+| Merged | 226 | 59 | 285 |
+| Open | 448 | 181 | 629 |
+| Closed | 139 | 77 | 216 |
+| **All** | 813 | 317 | 1130 |
+
+| MSC | Status | State | Title | Note |
 |---|---|---|---|---|
 | [MSC4598](https://github.com/matrix-org/matrix-spec-proposals/pull/4598) | ⬛ ● | open | Short-term protocol coverage metric | Governance: Foundation protocol-coverage evaluation; no protocol requirement |
 | [MSC4590](https://github.com/matrix-org/matrix-spec-proposals/pull/4590) | ⬛ ● | open | Sharing room history on server-initiated joins | Client-only: bundle acceptance on server-initiated joins; no new server work |
