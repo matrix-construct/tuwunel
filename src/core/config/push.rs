@@ -108,6 +108,29 @@ pub struct Push {
 	#[serde(default = "true_fn")]
 	pub send_clears_threads: bool,
 
+	/// Clears the sender's unread counts in a room on every kind of event they
+	/// send there.
+	///
+	/// Set this to false to stop a user's reactions, edits, redactions and
+	/// state events from clearing their own unread counts in the room. Their
+	/// push badge and any notification email still waiting then stay too,
+	/// until they read the room or send something that clears it. A redaction
+	/// still withdraws the notification of the event it redacts, and no other.
+	/// Messages and all other events still clear the counts, and so does
+	/// joining, leaving or knocking on the room. A new display name or avatar
+	/// is a state event in every room the user is in, so it clears none of
+	/// them. `send_clears_threads` decides which threads a clearing event
+	/// covers.
+	///
+	/// Turning this off departs from the Matrix specification, which requires
+	/// any event a user sends to mark the notifications before it as read.
+	/// Some clients show the room as read anyway, because they themselves
+	/// count every event their user sends as a read receipt.
+	///
+	/// reloadable: yes
+	#[serde(default = "true_fn")]
+	pub send_clears_on_every_event: bool,
+
 	/// Seconds an unread notification waits before an email pusher mails it.
 	///
 	/// Email notifications need `[global.smtp]`; a user receives them when
@@ -133,6 +156,7 @@ impl Default for Push {
 			msc3664_related_event_match: Default::default(),
 			suppress_when_active: Default::default(),
 			send_clears_threads: true_fn(),
+			send_clears_on_every_event: true_fn(),
 			email_delay: default_email_delay(),
 		}
 	}

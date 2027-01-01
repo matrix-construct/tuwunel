@@ -406,14 +406,18 @@ async fn an_append_resets_its_senders_counts_in_the_events_write() -> Result {
 	Ok(())
 }
 
-/// With `push.send_clears_threads` off, a local user's reply resets its thread
-/// alone, while a leave, a knock or a remote user's reply resets every thread.
+/// With `push.send_clears_threads` and `push.send_clears_on_every_event` off, a
+/// local user's reply resets its thread alone, while a leave, a knock or
+/// anything a remote user sends resets every thread.
 ///
 /// The user's stamp for the thread is what the narrower reset leaves. A remote
 /// user's would never be deleted, and one outside the room has no thread to read.
 #[tokio::test]
 async fn a_remote_or_departing_sender_leaves_no_thread_stamp() -> Result {
-	let config = Figment::new().merge(("push.send_clears_threads", false));
+	let config = Figment::new()
+		.merge(("push.send_clears_threads", false))
+		.merge(("push.send_clears_on_every_event", false));
+
 	let Some(fixture) = fixture(config).await? else {
 		return Ok(());
 	};
@@ -429,6 +433,12 @@ async fn a_remote_or_departing_sender_leaves_no_thread_stamp() -> Result {
 	let root = send(services, room, local, root, &state_lock).await?;
 
 	let reply = |event_id: &EventId, sender: &UserId| thread_reply(event_id, room, sender, &root);
+	let reaction = |event_id: &EventId, sender: &UserId| {
+		let relation = json!({ "rel_type": "m.annotation", "event_id": root, "key": "+1" });
+
+		pdu_json(event_id, room, sender, "m.reaction", &json!({ "m.relates_to": relation }))
+	};
+
 	let member = |event_id: &EventId, membership: &str| {
 		let content = json!({ "membership": membership });
 		let event = pdu_json(event_id, room, local, "m.room.member", &content);
@@ -436,8 +446,15 @@ async fn a_remote_or_departing_sender_leaves_no_thread_stamp() -> Result {
 		with_state_key(event, local.as_str())
 	};
 
+	services
+		.pusher
+		.db
+		.roomuserid_lastnotificationread
+		.put((room, remote, &root), 1_u64);
+
 	for (sender, event, stamped) in [
 		(local, reply(event_id!("$local:localhost"), local), true),
+		(remote, reaction(event_id!("$reaction:example.org"), remote), false),
 		(remote, reply(event_id!("$remote:example.org"), remote), false),
 		(local, member(event_id!("$leave:localhost"), "leave"), false),
 		(local, reply(event_id!("$again:localhost"), local), true),

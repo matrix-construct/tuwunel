@@ -83,9 +83,10 @@ pub struct Push {
 	verdicts: Verdicts,
 	thread_root: Option<OwnedEventId>,
 
-	/// The pushkeys owed a badge, with their owners: a local sender's, for its
-	/// reset, and a local member's whom someone else removes, since that
-	/// member's badge no longer counts the room.
+	/// The pushkeys owed a badge, with their owners. A local sender owns some,
+	/// since the event can clear or lower the sender's unread count, and so does
+	/// a local member removed by someone else, since that member's badge no
+	/// longer counts the room.
 	badges: Badges,
 }
 
@@ -196,10 +197,11 @@ struct Membership {
 /// evaluation applies its joined-member changes, `joins`, to both the
 /// recipients and the room's joined count. Power levels are read from
 /// `state`, else from the room's current state. Evaluation also returns the
-/// pushkeys owed a badge: a local sender is owed one for its reset, and so is
-/// each local user other than the sender in `departed`, the users the prepared
-/// transitions make leave or ban. An event placed already redacted notifies no
-/// one, as the redaction of a placed event takes back what it raised.
+/// pushkeys owed a badge: a local sender is owed one, since the event can clear
+/// or lower the sender's unread count, and so is each local user other than the
+/// sender in `departed`, the users the prepared transitions make leave or ban.
+/// An event placed already redacted notifies no one, as the redaction of a
+/// placed event takes back what it raised.
 #[implement(super::Service)]
 // size firewall
 #[boxed(debug)]

@@ -12,10 +12,15 @@ use std::iter::once;
 use futures::future::join;
 use ruma::{
 	CanonicalJsonObject, CanonicalJsonValue, EventId, UserId,
-	events::{TimelineEventType, receipt::ReceiptThread, room::member::MembershipState},
+	events::{
+		TimelineEventType, receipt::ReceiptThread, relation::RelationType,
+		room::member::MembershipState,
+	},
 };
 use tuwunel_core::{
-	Result, boxed, debug_warn, err, error, implement,
+	Result, boxed,
+	config::Push,
+	debug_warn, err, error, implement,
 	utils::{
 		OptionExt,
 		result::{LogErr, NotFound},
@@ -37,6 +42,7 @@ use crate::{
 	pusher::{Counters, Placed, Reset},
 	rooms::{
 		obligations::{Audience, Effect, Staging},
+		pdu_metadata::declared,
 		read_receipt::PrivateRead,
 		search::indexes,
 		short::{ShortEventId, ShortStateHash},
@@ -423,7 +429,7 @@ where
 	// Backfill and purge place and remove events under the insert lock, so the
 	// events these reads find stand until the write; no count is held yet.
 	let related = self.related(pdu, shortroomid).await?;
-	let sender_read = self.sender_read_thread(pdu).await;
+	let sender_read = self.sender_read_thread(pdu).await?;
 	let departed = member
 		.as_ref()
 		.and_then(PreparedMember::departed)
@@ -481,12 +487,12 @@ where
 	} = installed;
 
 	let next_count = self.services.globals.next_count();
-	let reset = Reset {
+	let reset = sender_read.as_ref().map(|thread| Reset {
 		user_id,
 		room_id,
-		thread: &sender_read,
+		thread,
 		stamp: *next_count,
-	};
+	});
 
 	let txn = self
 		.stage_sender_read(txn, pdu, reset, &counters)
@@ -543,7 +549,9 @@ where
 	drop(counters);
 
 	// After the commit, so an event that never commits clears nothing.
-	self.services.pusher.clear_covered_pushes(reset);
+	if let Some(reset) = reset {
+		self.services.pusher.clear_covered_pushes(reset);
+	}
 
 	drop(insert_lock);
 
@@ -749,48 +757,118 @@ async fn replaced_join(&self, pdu: &PduEvent, prev_state: Option<&PduEvent>) -> 
 	Some(position)
 }
 
-/// Returns what a sender reads by sending this event.
+/// Returns what a sender reads by sending this event, `None` when that is
+/// nothing.
 ///
-/// That is the room with every thread, unless `push.send_clears_threads` is
-/// off. Then a local sender reads only the timeline the event belongs to, or
-/// still the whole room by leaving it or knocking. A remote sender always reads
-/// the whole room, since nothing else would ever delete the rows it left for a
-/// thread.
+/// A remote sender always reads the room with every thread, since nothing else
+/// would ever delete the rows it left for a thread. A local sender does too,
+/// unless an option is off. Without `push.send_clears_on_every_event`, they read
+/// nothing by an event `keeps_sender_counts` names. Without
+/// `push.send_clears_threads`, any other event reads only the timeline it
+/// belongs to, or still the whole room when they leave it or knock.
+///
+/// # Errors
+///
+/// Returns an error when `keeps_sender_counts` does.
 #[implement(super::Service)]
 #[tracing::instrument(level = "trace", skip_all)]
-async fn sender_read_thread(&self, pdu: &PduEvent) -> ReceiptThread {
+async fn sender_read_thread(&self, pdu: &PduEvent) -> Result<Option<ReceiptThread>> {
 	let sender = pdu.sender();
-	let every_thread = self.services.config.push.send_clears_threads
-		|| !self.services.globals.user_is_local(sender)
+
+	if !self.services.globals.user_is_local(sender) {
+		return Ok(Some(ReceiptThread::Unthreaded));
+	}
+
+	// One read for both, so a reload in between cannot mix old and new settings.
+	let Push {
+		send_clears_on_every_event,
+		send_clears_threads,
+		..
+	} = self.services.config.push;
+
+	if !send_clears_on_every_event && self.keeps_sender_counts(pdu).await? {
+		return Ok(None);
+	}
+
+	let every_thread = send_clears_threads
 		|| pdu
 			.membership_for(sender)
 			.is_some_and(|membership| membership != MembershipState::Join);
 
 	if every_thread {
-		return ReceiptThread::Unthreaded;
+		return Ok(Some(ReceiptThread::Unthreaded));
 	}
 
-	self.services
+	let thread = self
+		.services
 		.threads
 		.get_thread_id(pdu)
 		.await
-		.map_or(ReceiptThread::Main, ReceiptThread::Thread)
+		.map_or(ReceiptThread::Main, ReceiptThread::Thread);
+
+	Ok(Some(thread))
+}
+
+/// Whether an event leaves its sender's counts alone when not every event
+/// clears them.
+///
+/// State events, redactions, reactions and edits do. Of the sender's own
+/// membership, only a join while already joined does, as a profile change is:
+/// joining clears what the invite counted. This server's own record says
+/// whether the sender is joined, since the room's state can still hold a join
+/// they have left.
+///
+/// # Errors
+///
+/// Returns an error when that record cannot be read, rather than clear counts
+/// the event might leave alone.
+#[implement(super::Service)]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn keeps_sender_counts(&self, pdu: &PduEvent) -> Result<bool> {
+	let sender = pdu.sender();
+
+	match pdu.membership_for(sender) {
+		| Some(MembershipState::Join) =>
+			self.services
+				.state_cache
+				.try_is_joined(sender, pdu.room_id())
+				.await,
+		| Some(_) => Ok(false),
+		| None => {
+			let keeps = pdu.state_key().is_some()
+				|| *pdu.kind() == TimelineEventType::RoomRedaction
+				|| reacts_or_edits(pdu);
+
+			Ok(keeps)
+		},
+	}
+}
+
+fn reacts_or_edits(pdu: &PduEvent) -> bool {
+	declared(pdu)
+		.map(|relation| relation.rel_type)
+		.is_some_and(|kind| matches!(kind, RelationType::Annotation | RelationType::Replacement))
 }
 
 /// Stages the sender's own read of its event: the private marker at the event,
 /// unannounced, and the reset of the sender's counts in the timelines the
 /// reset names, read through the event.
 ///
-/// The sending client then gets no notification for what it sent. The caller
-/// holds the sender's counters through the commit.
+/// The sending client then gets no notification for what it sent. Without a
+/// reset, neither change is staged. The caller holds the sender's counters
+/// through the commit.
 #[implement(super::Service)]
 async fn stage_sender_read(
 	&self,
 	txn: Txn,
 	pdu: &PduEvent,
-	reset: Reset<'_>,
+	reset: Option<Reset<'_>>,
 	counters: &Counters,
 ) -> Txn {
+	let Some(reset) = reset else {
+		return txn;
+	};
+
 	let read = PrivateRead {
 		room_id: reset.room_id,
 		user_id: reset.user_id,
