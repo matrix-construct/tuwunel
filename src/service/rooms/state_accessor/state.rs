@@ -13,7 +13,7 @@ mod tests;
 
 use std::{collections::HashMap, convert::identity, vec::IntoIter};
 
-use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, stream::empty};
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
 	OwnedEventId, UserId,
 	events::{
@@ -428,7 +428,7 @@ fn keys_with_shortids_on<'a>(
 
 /// Streams state keys for one event type in a snapshot.
 ///
-/// A failed route or entry is skipped, and a handle without a version has no
+/// A failed resolution or entry is skipped, and a handle without a version has no
 /// keys, so the stream is best effort.
 #[implement(super::Service)]
 pub fn state_keys<'a, Handle>(
@@ -439,30 +439,9 @@ pub fn state_keys<'a, Handle>(
 where
 	Handle: Into<Base<'a>>,
 {
-	self.routed(base.into(), |route: &Route| self.keys_on(route, event_type).map(Ok))
-		.ignore_err()
-}
-
-/// Streams one type's state keys on a route, without the entries' events.
-///
-/// Best effort: a route without a version has none.
-#[implement(super::Service)]
-fn keys_on<'a>(
-	&'a self,
-	route: &Route,
-	event_type: &'a StateEventType,
-) -> impl Stream<Item = StateKey> + Send + use<'a> {
-	match route {
-		| Route::Manifold(version) => self
-			.services
-			.manifold
-			.version_type(version, event_type)
-			.ready_filter_map(Result::ok)
-			.map(at!(0))
-			.left_stream(),
-
-		| Route::Legacy(_) => empty().right_stream(),
-	}
+	self.state_keys_with_shortids(base, event_type)
+		.ready_filter_map(Result::ok)
+		.map(at!(0))
 }
 
 /// Streams resolvable keyed events from a state snapshot.
@@ -667,16 +646,7 @@ fn shorteventids_on<'a>(
 	&'a self,
 	route: &Route,
 ) -> impl Stream<Item = Result<ShortEventId>> + Send + use<'a> {
-	match route {
-		| Route::Manifold(version) => self
-			.services
-			.manifold
-			.version_full(version)
-			.map_ok(at!(1))
-			.left_stream(),
-
-		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
-	}
+	self.keyed_on(route).map_ok(at!(1))
 }
 
 /// Loads every entry of a state beside its key, with event IDs resolved.

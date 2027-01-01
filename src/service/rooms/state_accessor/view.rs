@@ -22,7 +22,6 @@ use tuwunel_matrix::{Event, EventTypeExt, Pdu, TypeStateKey};
 
 use super::{
 	Base, Resolved, Route,
-	route::missing_entries,
 	state::{KeyedEntry, keyed},
 };
 use crate::rooms::short::{ShortEventId, ShortStateHash};
@@ -364,19 +363,7 @@ fn view_shorteventids<'a>(
 	&'a self,
 	view: &StateView,
 ) -> impl Stream<Item = Result<ShortEventId>> + Send + use<'a> {
-	let key = view.cell.as_ref().map(|cell| cell.key.clone());
-
-	self.routed(Base::from(&view.base), move |route: &Route| match route {
-		| Route::Manifold(version) => self
-			.services
-			.manifold
-			.version_full(version)
-			.ready_try_filter(move |(entry, _)| key.as_ref() != Some(entry))
-			.map_ok(at!(1))
-			.left_stream(),
-
-		| Route::Legacy(shortstatehash) => missing_entries(*shortstatehash).right_stream(),
-	})
+	self.view_keyed(view).map_ok(at!(1))
 }
 
 /// Reports whether a base PDU sits under a cell's key.
