@@ -39,7 +39,10 @@ const PDU_IDS: &str = "eventid_pduid";
 const PDUS: &str = "pduid_pdu";
 const OUTLIERS: &str = "eventid_outlierpdu";
 
-/// A snapshot's full state as the compressor keeps it.
+/// A snapshot's full state, each entry a short state key and its event.
+///
+/// The set's order, by short key and then event, is the one a layer lists its
+/// entries in.
 pub(crate) type Entries = BTreeSet<(ShortStateKey, ShortEventId)>;
 
 /// Interns a cell under `short` in both dictionaries.

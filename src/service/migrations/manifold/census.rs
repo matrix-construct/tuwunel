@@ -369,9 +369,10 @@ async fn parent_of(legacy: &Legacy, handle: ShortStateHash) -> Result<Reached> {
 
 /// Reads the room a root layer's create event names.
 ///
-/// The lowest event under the create cell's short key is read, as today's point
-/// read takes it. A root without that entry, or whose event is missing, does
-/// not decode or names no room, yields none; a failed read is an error.
+/// The lowest event under the create cell's short key is read, as the legacy
+/// store's point read took it. A root without that entry, or whose event is
+/// missing, does not decode or names no room, yields none; a failed read is an
+/// error.
 async fn root_room(
 	services: &Services,
 	legacy: &Legacy,

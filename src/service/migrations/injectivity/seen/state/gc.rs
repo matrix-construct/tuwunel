@@ -4,10 +4,12 @@ use futures::TryStreamExt;
 use tuwunel_core::{Err, Result, err, itertools::Itertools, utils::IterStream};
 use tuwunel_database::{Database, Txn};
 
-use super::{Services, commit};
-use crate::integrity::short_ids::{
-	gc::{Collected, Graph, census, pending},
-	state::{depth, row},
+use crate::{
+	Services,
+	integrity::short_ids::{
+		gc::{Collected, Graph, census, pending},
+		state::{depth, row},
+	},
 };
 
 #[cfg(test)]
@@ -44,7 +46,9 @@ async fn remove(services: &Services, graph: &Graph, pending: Collected) -> Resul
 		.try_stream()
 		.try_fold(pending.deleted, async |deleted, (_, id)| {
 			services.server.check_running()?;
-			commit(services, deletion(&services.db, id)).map_err(|error| err!("{error}"))?;
+			deletion(&services.db, id)
+				.try_execute()
+				.map_err(|error| err!("{error}"))?;
 
 			if row(&services.db, id).await?.is_some() {
 				return Err!("state deletion verification failed");

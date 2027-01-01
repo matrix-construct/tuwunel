@@ -14,7 +14,7 @@ use tuwunel_core::{
 		stream::TryBroadbandExt,
 	},
 };
-use tuwunel_database::{Database, Txn, TxnError};
+use tuwunel_database::{Database, Txn};
 
 use crate::{
 	Services,
@@ -303,14 +303,16 @@ async fn publish(
 		return Err!("snapshot digest changed after preflight");
 	}
 
-	commit(services, transaction(db, id, &snapshot, digests, Operation::Publish))
+	transaction(db, id, &snapshot, digests, Operation::Publish)
+		.try_execute()
 		.map_err(|error| err!("{error}"))?;
 
 	if holds(db, id, &snapshot).await? && digests_absent(db, digests).await? {
 		return Ok(Publication::Applied(original.len(), snapshot.len()));
 	}
 
-	commit(services, transaction(db, id, &original, digests, Operation::Restore))
+	transaction(db, id, &original, digests, Operation::Restore)
+		.try_execute()
 		.map_err(|error| err!("snapshot restoration failed: {error}"))?;
 
 	if !holds(db, id, &original).await? {
@@ -381,23 +383,6 @@ fn transaction(
 		txn.insert_raw(&db["shortstatehash_statediff"], key, bytes);
 		txn
 	})
-}
-
-fn commit(services: &Services, txn: Txn) -> Result<(), TxnError> {
-	// Acquire before acceptance, then clear even on accepted-write sync failure.
-	let mut cache = services
-		.state_compressor
-		.stateinfo_cache
-		.lock()
-		.map_err(|_| TxnError::Write(err!("state cache lock poisoned")))?;
-
-	let written = txn.try_execute();
-
-	if !matches!(written, Err(TxnError::Write(_))) {
-		cache.clear();
-	}
-
-	written
 }
 
 #[tracing::instrument(level = "trace", skip_all)]

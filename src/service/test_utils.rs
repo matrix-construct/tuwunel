@@ -810,31 +810,6 @@ pub(crate) async fn added_events(
 	services.state.replay_events(cells).await
 }
 
-/// Deletes a state key's reverse mapping.
-///
-/// The forward one stays, so a read still finds the key's short ID but cannot
-/// resolve it back to the key.
-pub(crate) async fn unmap_key(
-	services: &Services,
-	event_type: &StateEventType,
-	state_key: &str,
-) -> Result {
-	let shortstatekey = services
-		.short
-		.get_shortstatekey(event_type, state_key)
-		.await?;
-
-	services.db["shortstatekey_statekey"].del(shortstatekey);
-
-	let resolved = services
-		.short
-		.get_statekey_from_short(shortstatekey)
-		.await;
-
-	assert!(resolved.is_err(), "the key ({event_type}, {state_key:?}) still resolves");
-	Ok(())
-}
-
 /// Deletes an event's reverse mapping.
 ///
 /// The forward one stays, so a state still names the event by its short ID, which

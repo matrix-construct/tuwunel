@@ -80,7 +80,7 @@ async fn blobs_read_back_through_the_legacy_reader() -> Result {
 }
 
 #[tokio::test]
-async fn blob_bytes_follow_the_compressor_layout() -> Result {
+async fn blob_bytes_follow_the_legacy_layout() -> Result {
 	let Some(fixture) = fixture(config()).await? else {
 		return Ok(());
 	};

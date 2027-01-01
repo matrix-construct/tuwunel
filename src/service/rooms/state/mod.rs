@@ -56,8 +56,6 @@ use tuwunel_core::{
 	trace,
 	utils::{
 		IterStream, MutexMap, MutexMapGuard, OptionExt, ReadyExt, TryFutureExtExt, TryReadyExt,
-		calculate_hash,
-		hash::sha256::Digest,
 		result::LogErr,
 		stream::{TryBroadbandExt, TryIgnore, TryTools, WidebandExt, automatic_width},
 	},
@@ -76,12 +74,11 @@ use self::event_row::State;
 use crate::test_utils::Fault;
 use crate::{
 	globals::Permit,
-	integrity::{short_ids::state::CompressedState, undecodable},
+	integrity::undecodable,
 	rooms::{
 		manifold::Prepared,
 		short::{ShortEventId, ShortStateHash},
 		state_accessor::Resolved,
-		state_compressor::{Delta, ShortStateInfo},
 		timeline::Mapped,
 	},
 	services::OnceServices,
@@ -315,35 +312,8 @@ fn with_departed<'a>(mut departed: Departed<'a>, user_id: &'a UserId) -> Departe
 	departed
 }
 
-/// Associates an event with a complete compressed state snapshot.
-///
-/// The snapshot hash is reused when known; otherwise a short state hash and a
-/// delta from the room's current snapshot are stored together. The association
-/// then commits in its own write. This records the event's state without
-/// advancing the room's current state.
-///
-/// # Errors
-///
-/// A missing digest mapping or room pointer is allowed. Any other lookup error,
-/// or a failure to load an existing pointer's snapshot chain, returns before
-/// either the snapshot or the association is written.
-#[implement(Service)]
-pub async fn set_event_state(
-	&self,
-	event_id: &EventId,
-	room_id: &RoomId,
-	state_ids_compressed: Arc<CompressedState>,
-) -> Result<ShortStateHash> {
-	let (shorteventid, shortstatehash) = self
-		.prepare_event_state(event_id, room_id, &state_ids_compressed)
-		.await?;
-
-	self.put_event_state((shorteventid, shortstatehash));
-
-	Ok(shortstatehash)
-}
-
 /// Writes an event's association with the snapshot before it, alone.
+#[cfg(test)]
 #[implement(Service)]
 pub(crate) fn put_event_state(
 	&self,
@@ -355,94 +325,6 @@ pub(crate) fn put_event_state(
 	self.db
 		.shorteventid_shortstatehash
 		.aput::<KEY_LEN, VAL_LEN, _, _>(shorteventid, shortstatehash);
-}
-
-/// Prepares an event's association with a complete compressed state snapshot,
-/// ahead of the write that stages it.
-///
-/// The event's short ID is created when absent. The snapshot hash is reused
-/// when known; otherwise a short state hash and a delta from the room's current
-/// snapshot are stored together. The short ID and the snapshot each commit
-/// before the caller stages the event's association. Returns the event's short ID and the snapshot's short state hash.
-///
-/// # Errors
-///
-/// A missing digest mapping or room pointer is allowed. Any other lookup error,
-/// or a failure to load an existing pointer's snapshot chain, returns before
-/// the snapshot is written.
-#[implement(Service)]
-#[tracing::instrument(
-	name = "prepare_event",
-	level = "debug",
-	skip(self, state_ids_compressed),
-	fields(
-		count = ?self.services.globals.pending_count(),
-	)
-)]
-pub(crate) async fn prepare_event_state(
-	&self,
-	event_id: &EventId,
-	room_id: &RoomId,
-	state_ids_compressed: &Arc<CompressedState>,
-) -> Result<(ShortEventId, ShortStateHash)> {
-	let shorteventid = self
-		.services
-		.short
-		.get_or_create_shorteventid(event_id)
-		.await?;
-
-	let state_hash = calculate_hash(state_ids_compressed.iter().map(|s| &s[..]));
-
-	if let Some(shortstatehash) = self
-		.services
-		.short
-		.get_shortstatehash(&state_hash)
-		.map(NotFound::present)
-		.await?
-	{
-		return Ok((shorteventid, shortstatehash));
-	}
-
-	let previous_shortstatehash = self
-		.get_room_shortstatehash(room_id)
-		.map(NotFound::present)
-		.await?;
-
-	let states_parents = match previous_shortstatehash {
-		| Some(p) =>
-			self.services
-				.state_compressor
-				.load_shortstatehash_info(p)
-				.await?,
-		| None => Vec::new(),
-	};
-
-	// Only the writer creating the snapshot computes its delta.
-	let delta = || {
-		states_parents
-			.last()
-			.map(|parent_stateinfo| {
-				let statediffnew: CompressedState = state_ids_compressed
-					.difference(&parent_stateinfo.full_state)
-					.copied()
-					.collect();
-
-				let statediffremoved: CompressedState = parent_stateinfo
-					.full_state
-					.difference(state_ids_compressed)
-					.copied()
-					.collect();
-
-				(Arc::new(statediffnew), Arc::new(statediffremoved))
-			})
-			.unwrap_or_else(|| (state_ids_compressed.clone(), Arc::new(CompressedState::new())))
-	};
-
-	let shortstatehash = self
-		.store_snapshot(&state_hash, &states_parents, delta)
-		.await?;
-
-	Ok((shorteventid, shortstatehash))
 }
 
 /// Stages an event's association with the snapshot before it and, when
@@ -466,38 +348,6 @@ pub(crate) fn stage_event_state(
 	);
 
 	txn
-}
-
-/// Stores a snapshot under its hash as a delta from its parents, unless known.
-///
-/// The delta is built only when the snapshot is new, and laid out as one no other
-/// state is based on. A room state with the same content later reuses it as laid
-/// out, which costs only compression: its full state is the same.
-#[implement(Service)]
-async fn store_snapshot(
-	&self,
-	state_hash: &Digest,
-	parents: &[ShortStateInfo],
-	delta: impl FnOnce() -> (Arc<CompressedState>, Arc<CompressedState>) + Send,
-) -> Result<ShortStateHash> {
-	let save_statediff = |txn: &mut Txn, shortstatehash| {
-		let (added, removed) = delta();
-		let delta = Delta {
-			added,
-			removed,
-			diff_to_sibling: 1_000_000, // high number: laid out as a state no other is based on
-		};
-
-		self.services
-			.state_compressor
-			.save_state_from_diff(txn, shortstatehash, delta, parents)
-	};
-
-	self.services
-		.short
-		.get_or_create_shortstatehash(state_hash, save_statediff)
-		.map_ok(|(shortstatehash, _)| shortstatehash)
-		.await
 }
 
 /// Prepares a local event's state ahead of the event's write.
@@ -1170,7 +1020,7 @@ pub fn get_event_state(
 /// The supplied guard is the room's state lock, so the room's state does not move
 /// meanwhile. A walk's memo is written without that lock, so one that read the
 /// pointer before can still store a version after; the room's next first version
-/// clears it. Compressed snapshots and event associations remain stored.
+/// clears it. Event associations remain stored.
 ///
 /// # Errors
 ///

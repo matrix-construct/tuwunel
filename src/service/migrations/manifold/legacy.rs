@@ -162,8 +162,8 @@ pub fn dictionary_bytes(&self) -> usize {
 /// Reads a snapshot's full state through its layers and files its entries by
 /// cell.
 ///
-/// The layers apply root first as the compressor applies them, each adding its
-/// entries before removing; a root's removals are ignored.
+/// The layers apply root first, each adding its entries before removing; a
+/// root's removals are ignored.
 ///
 /// # Errors
 ///
@@ -219,10 +219,10 @@ async fn step(&self, (next, visited): Walk) -> Option<(Step, Walk)> {
 /// Files a full state's entries by cell, one entry per cell in stored order,
 /// and counts the entries left out.
 ///
-/// Of the entries under one short key the lowest event is kept, as today's
-/// point read keeps it; an entry whose short key names no cell is left out. Of
-/// the entries of several short keys naming one cell, the one under the key the
-/// forward dictionary holds is kept, else the highest event.
+/// Of the entries under one short key the lowest event is kept, as the legacy
+/// store's point read took it; an entry whose short key names no cell is left
+/// out. Of the entries of several short keys naming one cell, the one under the
+/// key the forward dictionary holds is kept, else the highest event.
 #[implement(Legacy)]
 async fn cells(&self, state: CompressedState) -> Result<(Cells, u64)> {
 	let entries = state.len();
@@ -336,7 +336,7 @@ async fn stored(&self, handle: ShortStateHash) -> Result<Stored<'_>> {
 	value.present()
 }
 
-/// Finds the cell a short key names, parsed as today's reader parses it.
+/// Finds the cell a short key names.
 ///
 /// A short key the dictionary does not hold, or whose name does not parse,
 /// names no cell.

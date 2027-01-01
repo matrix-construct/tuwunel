@@ -16,7 +16,6 @@ pub mod spaces;
 pub mod state;
 pub mod state_accessor;
 pub mod state_cache;
-pub mod state_compressor;
 pub mod sticky;
 pub mod threads;
 pub mod timeline;

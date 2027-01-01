@@ -61,7 +61,6 @@ pub struct Services {
 	pub state: Arc<rooms::state::Service>,
 	pub state_accessor: Arc<rooms::state_accessor::Service>,
 	pub state_cache: Arc<rooms::state_cache::Service>,
-	pub state_compressor: Arc<rooms::state_compressor::Service>,
 	pub storage: Arc<storage::Service>,
 	/// MSC4354 sticky events: their expiry index and withheld re-evaluation.
 	pub sticky: Arc<rooms::sticky::Service>,
@@ -139,7 +138,6 @@ pub async fn build(server: Arc<Server>) -> Result<Arc<Self>> {
 		state: rooms::state::Service::build(&args)?,
 		state_accessor: rooms::state_accessor::Service::build(&args)?,
 		state_cache: rooms::state_cache::Service::build(&args)?,
-		state_compressor: rooms::state_compressor::Service::build(&args)?,
 		storage: storage::Service::build(&args)?,
 		sticky: rooms::sticky::Service::build(&args)?,
 		threads: rooms::threads::Service::build(&args)?,
@@ -216,7 +214,6 @@ pub(crate) fn services(&self) -> impl Iterator<Item = Arc<dyn Service>> + Send {
 		cast!(self.state),
 		cast!(self.state_accessor),
 		cast!(self.state_cache),
-		cast!(self.state_compressor),
 		cast!(self.storage),
 		cast!(self.sticky),
 		cast!(self.threads),
