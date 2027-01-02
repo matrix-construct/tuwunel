@@ -83,6 +83,16 @@ pub(crate) fn version(oracle: &Oracle, handle: u64) -> Version {
 	}
 }
 
+/// Returns the version at a room's chain position, whether or not one is stored.
+///
+/// A read of a position between two versions is the older one's state.
+pub(crate) fn chain_version(room_id: &RoomId, position: u64) -> Version {
+	Version {
+		room_id: room_id.to_owned(),
+		at: At::Chain(position),
+	}
+}
+
 /// Points a room's state at a handle, under its state lock.
 ///
 /// The pointer is written alone, whatever rows the handle names.

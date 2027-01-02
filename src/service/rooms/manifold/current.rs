@@ -5,6 +5,9 @@
 //! fills them ahead of it. The version row sorts before every cell, so one scan
 //! reads both.
 
+#[cfg(test)]
+mod tests;
+
 use futures::{
 	Stream, StreamExt, TryFutureExt,
 	future::Either::{Left, Right},

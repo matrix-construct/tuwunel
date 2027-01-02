@@ -7,7 +7,7 @@ use tuwunel_matrix::ShortEventId;
 use super::{Anchors, Cost, Delta, Group, Pair, Row, Scanned, differences, pair_row};
 use crate::{
 	rooms::manifold::{
-		At, Service, Version,
+		Service, Version,
 		key::{IndexKey, MainKey, Position, SideKey},
 		meta::Kind,
 		tests::{
@@ -15,6 +15,7 @@ use crate::{
 			oracle::{Index, Oracle, TYPES, cell, set, unset},
 			rows::store,
 			sweep, version_of,
+			writer::chain_version,
 		},
 	},
 	test_utils::fixture,
@@ -554,11 +555,4 @@ fn pair(state_key: &str, hi: ShortEventId, lo: ShortEventId) -> Pair {
 
 fn row(state_key: &str, position: u64, event: Option<ShortEventId>) -> Row {
 	(cell(MEMBER, state_key), position, event)
-}
-
-fn chain_version(room_id: &RoomId, position: u64) -> Version {
-	Version {
-		room_id: room_id.to_owned(),
-		at: At::Chain(position),
-	}
 }
