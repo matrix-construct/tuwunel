@@ -7,6 +7,7 @@ mod faults;
 mod federation;
 mod held;
 mod manifold_room;
+mod park;
 mod pusher;
 mod reopen;
 mod room_state;
