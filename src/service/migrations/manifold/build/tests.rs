@@ -17,7 +17,7 @@ use crate::{
 	},
 	rooms::manifold::{
 		At, Current, Put, Row,
-		key::{MainKey, Position, decode_cell, encoded_cmp},
+		key::{CurrentKey, MainKey, Position, decode_cell, encoded_cmp},
 		meta::{Key, Kind, Meta},
 	},
 	test_utils::caught,
@@ -26,9 +26,13 @@ use crate::{
 // A chain row as a build wrote it: its position, cell and event.
 type ChainRow<'a> = (u64, (&'a str, &'a str), Option<u64>);
 
+// A row without a cell is the version row.
+pub(super) type CurrentRow<'a> = (Option<(&'a str, &'a str)>, u64);
+
 /// A sink keeping every row and drawing positions from a counter.
 pub(super) struct Recorded {
 	pub(super) puts: Vec<Put>,
+	pub(super) current: Vec<Current>,
 	pub(super) next: u64,
 }
 
@@ -39,7 +43,11 @@ impl Sink for Recorded {
 		Ok(())
 	}
 
-	fn current(&mut self, _: Current) -> Result { Ok(()) }
+	fn current(&mut self, current: Current) -> Result {
+		self.current.push(current);
+
+		Ok(())
+	}
 
 	fn position(&mut self) -> Result<u64> {
 		let next = self.next.saturating_add(1);
@@ -85,7 +93,13 @@ where
 	built_into(snapshots, Some(adopted.handle), Some(adopted), ceiling, drawing(next)).await
 }
 
-fn drawing(next: u64) -> Recorded { Recorded { puts: Vec::new(), next } }
+fn drawing(next: u64) -> Recorded {
+	Recorded {
+		puts: Vec::new(),
+		current: Vec::new(),
+		next,
+	}
+}
 
 async fn built_into<Snapshots>(
 	snapshots: Snapshots,
@@ -144,6 +158,26 @@ pub(super) fn chain_rows(puts: &[Put]) -> Vec<ChainRow<'_>> {
 			| _ => None,
 		})
 		.collect()
+}
+
+/// Each current state row a build wrote, in the order written.
+///
+/// A build writes whole states, so a row deleting a cell fails the test.
+pub(super) fn current_state(rows: &[Current]) -> Vec<CurrentRow<'_>> {
+	rows.iter().map(current_row).collect()
+}
+
+fn current_row(current: &Current) -> CurrentRow<'_> {
+	match current {
+		| Current::Removed(key) => panic!("a build removes no cell: {key:?}"),
+		| Current::Version(Row { value, .. }) => (None, u64::from_be_bytes(*value)),
+		| Current::Cell(Row { key, value }) => {
+			let (_, kind, state_key): CurrentKey<'_> =
+				deserialize_key(key).expect("a current state cell's key decodes");
+
+			(Some((kind, state_key)), u64::from_be_bytes(*value))
+		},
+	}
 }
 
 fn placement(key: &[u8], value: &[u8]) -> (u64, At) {

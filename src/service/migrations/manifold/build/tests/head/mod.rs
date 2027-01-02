@@ -1,4 +1,7 @@
-use super::{A, B, adopting, chain_rows, placements, recorded, snapshot, unreadable};
+use super::{
+	A, B, CurrentRow, Recorded, adopting, chain_rows, current_state, placements, recorded,
+	snapshot, unreadable,
+};
 use crate::{
 	migrations::manifold::{
 		build::{Built, Head},
@@ -236,6 +239,66 @@ async fn a_drawn_position_at_or_below_the_ceiling_refuses() {
 			"{description} is refused, and no row is written for the copy",
 		);
 	}
+}
+
+/// A room with a pointer gets the pointer's state as its current state, under the
+/// version the pointer will name.
+///
+/// That version is the copy's when the state is copied. A room that ends without a
+/// pointer of its own, or whose copy is refused, gets no row.
+#[tokio::test]
+async fn a_room_keeps_its_pointers_state_as_current_state() {
+	let (built, sink) = recorded(off_the_tail(), Some(11), 12, 13).await;
+	let rows = [(None, 13), (Some(A), 2)];
+
+	assert_current(built, &sink, Ok(1), &rows, "a pointer off the tail: the copy's version");
+
+	let snapshots = [snapshot(10, [(A, 1)]), snapshot(12, [(A, 3), (B, 4)])];
+	let (built, sink) = recorded(snapshots, Some(12), 12, 13).await;
+	let rows = [(None, 12), (Some(B), 4), (Some(A), 3)];
+
+	assert_current(built, &sink, Ok(2), &rows, "a pointer at the tail: its own version");
+
+	let (built, sink) = adopting([], snapshot(21, [(A, 1)]), 12, 30).await;
+	let rows = [(None, 30), (Some(A), 1)];
+
+	assert_current(built, &sink, Ok(1), &rows, "an adopted state: the copy's version");
+
+	let (built, sink) = adopting([], snapshot(21, []), 12, 30).await;
+
+	assert_current(built, &sink, Ok(0), &[(None, 30)], "a state without cells: a version row");
+
+	for (pointer, description) in [(Some(12), "a skipped pointer"), (None, "no pointer")] {
+		let (built, sink) = recorded(skipped(), pointer, 12, 13).await;
+
+		assert_current(built, &sink, Ok(0), &[], description);
+	}
+
+	let (built, sink) = recorded(off_the_tail(), Some(11), 12, 12).await;
+
+	assert_current(built, &sink, Err(REFUSAL), &[], "a refused copy");
+}
+
+/// Asserts the current state rows a build handed its sink, and the cells it
+/// counted in them or the error it ended with.
+///
+/// The rows are compared in the order written, the version row first.
+#[track_caller]
+fn assert_current(
+	built: Result<Built, String>,
+	sink: &Recorded,
+	cells: Result<u64, &str>,
+	rows: &[CurrentRow<'_>],
+	description: &str,
+) {
+	let counted = built.map(|built| built.current);
+	let written = current_state(&sink.current);
+
+	assert_eq!(
+		(counted.as_ref().map_err(String::as_str), written.as_slice()),
+		(cells.as_ref().map_err(|error| *error), rows),
+		"{description}",
+	);
 }
 
 // A room whose pointer, 11, detours from the tail 10, as does 12 after it.

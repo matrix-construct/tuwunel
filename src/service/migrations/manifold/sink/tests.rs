@@ -14,8 +14,13 @@ use crate::{
 		tests::{config, drained, seed_rooms, seed_store},
 	},
 	rooms::manifold::{
-		At, Change, Current, Put, Row, Version, current_rows, meta::Key,
-		tests::writer::expected_rows, version_rows,
+		At, Change, Current, Put, Row, Version, current_rows,
+		meta::Key,
+		tests::{
+			oracle::set,
+			writer::{current_rows_of, expected_rows},
+		},
+		version_rows,
 	},
 	test_utils::{ExpectedRow, fixture, text},
 };
@@ -66,6 +71,55 @@ async fn a_full_batch_is_written_before_the_room_ends() -> Result {
 		Ok(Some(chain(room_id, last))),
 		"the last version reads once the room ends",
 	);
+
+	Ok(())
+}
+
+/// Rows of both kinds fill one batch together, and go in its write.
+///
+/// A current state row completes the first batch, and a version's row the second.
+#[tokio::test]
+async fn a_full_batch_counts_current_state_rows() -> Result {
+	let Some(fixture) = fixture(config()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!r:x");
+	let almost = BATCH.saturating_sub(1);
+	let next = FIRST.saturating_add(u64::try_from(BATCH).expect("a batch's rows fit in u64"));
+
+	// Each version with no change writes its index and meta rows alone.
+	let positions = FIRST..next;
+	let puts = positions.flat_map(|position| version_rows(room_id, At::Chain(position), &[]));
+	let stage = taken(Stage::new(services), puts.take(almost))?;
+
+	assert_eq!(resolved(services, FIRST).await, Ok(None), "the batch lacks a row");
+
+	let stage = filled(stage, current_rows(room_id, FIRST, []))?;
+
+	assert_eq!(
+		(resolved(services, FIRST).await, current_rows_of(services, room_id).await?),
+		(Ok(Some(chain(room_id, FIRST))), (Some(FIRST), vec![])),
+		"a current state row fills the batch, and is written with it",
+	);
+
+	let others = 2..BATCH;
+	let cells: Vec<_> = others
+		.map(|n| set("t", &format!("{n:04}"), 1))
+		.collect();
+
+	let rows = cells.iter().map(|(cell, event)| (cell, *event));
+	let stage = filled(stage, current_rows(room_id, next, rows))?;
+	let (version, _) = current_rows_of(services, room_id).await?;
+
+	assert_eq!(version, Some(FIRST), "the second batch lacks a row");
+
+	taken(stage, version_rows(room_id, At::Chain(next), &[]).take(1))?;
+
+	let (version, held) = current_rows_of(services, room_id).await?;
+
+	assert_eq!((version, held.len()), (Some(next), cells.len()), "a version's row fills it");
 
 	Ok(())
 }
