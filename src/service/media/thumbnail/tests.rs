@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod finish;
+mod store;
 
 use std::{
 	cell::Cell,
