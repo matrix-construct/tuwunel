@@ -456,13 +456,13 @@ pub fn before(&self) -> Option<ShortStateHash> { self.state.tail }
 #[must_use]
 pub fn changes_state(&self) -> bool { self.state.version.is_some() }
 
-/// Sets the room's current state hash without updating derived state caches.
+/// Writes the room's current state hash, alone.
 ///
-/// The guard proves that the caller owns the room state mutation path. Callers
-/// that change effective state must update the relevant caches separately.
+/// The rows of the room's current state keep the version they name. A live write
+/// changes them and the pointer in one transaction.
+#[cfg(test)]
 #[implement(Service)]
-#[tracing::instrument(skip(self, _mutex_lock), level = "debug")]
-pub fn set_room_state(
+pub(crate) fn set_room_state(
 	&self,
 	room_id: &RoomId,
 	shortstatehash: u64,
@@ -476,8 +476,7 @@ pub fn set_room_state(
 		.raw_aput::<BUFSIZE, _, _>(room_id, shortstatehash);
 }
 
-/// Stages into `txn` the room's current state hash, as [`Self::set_room_state`]
-/// sets it.
+/// Stages into `txn` the room's current state hash.
 ///
 /// The pointer commits with the rest of the write, so an event and the state
 /// it installs become visible together. The guard is `room_id`'s state lock,

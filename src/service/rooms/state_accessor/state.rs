@@ -29,7 +29,7 @@ use tuwunel_core::{
 	Err, Error, Result, at, err, implement,
 	utils::{
 		result::FlatOk,
-		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, TryTools},
+		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, TryTools, WidebandExt},
 	},
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
@@ -40,6 +40,9 @@ use crate::rooms::{manifold::Version, short::ShortEventId, timeline::Mapped};
 type Listing = ((Vec<StateKey>, Vec<ShortEventId>), Vec<Error>);
 
 type EventIds = IntoIter<OwnedEventId>;
+
+/// An entry of one event type, which its read names.
+pub(super) type TypeEntry = (StateKey, ShortEventId);
 
 pub(super) type KeyedEntry = (TypeStateKey, ShortEventId);
 
@@ -360,10 +363,26 @@ pub fn state_type_pdus<'a, Handle>(
 where
 	Handle: Into<Base<'a>>,
 {
-	self.state_keys_with_ids(base, event_type)
-		.ready_filter_map(Result::ok)
-		.map(at!(1))
-		.broad_filter_map(async |event_id: OwnedEventId| {
+	self.type_pdus(self.state_keys_with_shortids(base, event_type))
+}
+
+/// Resolves the short event IDs of one type's entries to their PDUs.
+///
+/// An entry that fails to load, or whose event ID or PDU cannot be read,
+/// contributes nothing and the stream goes on. The PDUs keep the entries' order,
+/// so which ones a caller takes first does not depend on which lookup ends first.
+#[implement(super::Service)]
+pub(super) fn type_pdus<'a, Entries>(
+	&'a self,
+	entries: Entries,
+) -> impl Stream<Item = Pdu> + Send + 'a
+where
+	Entries: Stream<Item = Result<TypeEntry>> + Send + 'a,
+{
+	let shorteventids = entries.ready_filter_map(Result::ok).map(at!(1));
+
+	self.resolvable(shorteventids)
+		.wide_filter_map(async |event_id: OwnedEventId| {
 			self.services
 				.timeline
 				.get_pdu(&event_id)
@@ -387,7 +406,24 @@ pub fn state_keys_with_ids<'a, Handle>(
 where
 	Handle: Into<Base<'a>>,
 {
-	self.state_keys_with_shortids(base, event_type)
+	self.keys_with_ids(self.state_keys_with_shortids(base, event_type))
+}
+
+/// Resolves the short event IDs of one type's entries, each beside its state
+/// key.
+///
+/// The entries are read whole before the first lookup. Those that failed to load
+/// are yielded first, then the others in their order, each with its event ID or
+/// the error of its lookup.
+#[implement(super::Service)]
+pub(super) fn keys_with_ids<'a, Entries>(
+	&'a self,
+	entries: Entries,
+) -> impl Stream<Item = Result<(StateKey, OwnedEventId)>> + Send + 'a
+where
+	Entries: Stream<Item = Result<TypeEntry>> + Send + 'a,
+{
+	entries
 		.try_unzip_partial()
 		.map(|((state_keys, shorteventids), errors): Listing| {
 			let entries = self
@@ -416,7 +452,7 @@ pub fn state_keys_with_shortids<'a, Handle>(
 	&'a self,
 	base: Handle,
 	event_type: &'a StateEventType,
-) -> impl Stream<Item = Result<(StateKey, ShortEventId)>> + Send + 'a
+) -> impl Stream<Item = Result<TypeEntry>> + Send + 'a
 where
 	Handle: Into<Base<'a>>,
 {
@@ -440,9 +476,17 @@ pub fn state_keys<'a, Handle>(
 where
 	Handle: Into<Base<'a>>,
 {
-	self.state_keys_with_shortids(base, event_type)
-		.ready_filter_map(Result::ok)
-		.map(at!(0))
+	keys(self.state_keys_with_shortids(base, event_type))
+}
+
+/// Takes the state keys of one type's entries.
+///
+/// An entry that failed to load is skipped, so the listing is best effort.
+pub(super) fn keys<Entries>(entries: Entries) -> impl Stream<Item = StateKey> + Send
+where
+	Entries: Stream<Item = Result<TypeEntry>> + Send,
+{
+	entries.ready_filter_map(Result::ok).map(at!(0))
 }
 
 /// Streams resolvable keyed events from a state snapshot.
@@ -471,7 +515,8 @@ pub(super) fn keyed<E: Event>(pdu: E) -> Option<(TypeStateKey, E)> {
 
 /// Streams every resolvable PDU from a state snapshot.
 ///
-/// Snapshot, reverse-mapping, and timeline failures are silently skipped. Use
+/// Reverse-mapping and timeline failures are silently skipped, and so are snapshot
+/// failures outside a debug build, which panics on one as `ignore_err` does. Use
 /// [`Self::view_full_pdus_strict`] over `StateView::from(shortstatehash)` when
 /// completeness is required.
 #[implement(super::Service)]
@@ -487,8 +532,9 @@ where
 
 /// Resolves a snapshot's short event IDs to their PDUs.
 ///
-/// An entry that fails to load, or whose event ID or PDU cannot be read,
-/// contributes nothing and the stream goes on.
+/// An entry that fails to load contributes nothing (a debug build panics on it, as
+/// `ignore_err` does), nor does one whose event ID or PDU cannot be read, and the
+/// stream goes on.
 #[implement(super::Service)]
 pub(super) fn full_pdus<'a, Ids>(&'a self, ids: Ids) -> impl Stream<Item = Pdu> + Send + 'a
 where

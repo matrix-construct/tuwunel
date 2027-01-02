@@ -79,7 +79,7 @@ pub fn stage_current_unset(&self, txn: Txn, room_id: &RoomId) -> Txn {
 ///
 /// A failed read. The write passed in is dropped.
 #[implement(Service)]
-pub(super) async fn stage_current_clear(
+pub(crate) async fn stage_current_clear(
 	&self,
 	txn: Txn,
 	room_id: &RoomId,

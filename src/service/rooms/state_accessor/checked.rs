@@ -6,7 +6,9 @@
 //!
 //! Integrity checks resolve state through here instead, where a damaged row is
 //! `Mapped::Damaged`, and so is a pointer to a handle without a version. Only a
-//! failed read ends a check.
+//! failed read ends a check. A room's current state is read here at the version
+//! its pointer names, where the live readers take it from the current state's own
+//! rows.
 
 use std::str::from_utf8;
 
@@ -21,13 +23,13 @@ use tuwunel_core::{
 use super::Service;
 use crate::rooms::{manifold::Version, timeline::Mapped};
 
-/// Finds the event one tuple holds in a room's current state, as
-/// `room_state_get_id` does, from storage alone.
+/// Finds the event one tuple holds in the state a room's pointer names, from
+/// storage alone.
 ///
-/// Every outcome is the one that function gives, except that damage it would
-/// panic or fail on, or whose leading bytes a release build would accept, is
-/// `Mapped::Damaged`, and a failed read keeps its own error where that function
-/// wraps it.
+/// `room_state_get_id` reads the tuple from the rows of the room's current state,
+/// so the two agree while those rows are the pointer's state. Damage is
+/// `Mapped::Damaged` here, where the live read panics, fails or accepts a row's
+/// leading bytes. A failed read keeps its own error.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub(crate) async fn room_state_get_id_checked(
@@ -47,9 +49,8 @@ pub(crate) async fn room_state_get_id_checked(
 /// Resolves a room's current state to its version.
 ///
 /// A room with no current state fails as `room_state_get_id` does. A state
-/// pointer that does not decode, one to a handle without a version, and a version
-/// row that does not decode are each `Mapped::Damaged`, where that function
-/// panics, fails or reads a prefix. No cell is read yet.
+/// pointer that does not decode, one to a handle without a version, and a meta row
+/// that does not decode are each `Mapped::Damaged`. No cell is read yet.
 #[implement(Service)]
 #[tracing::instrument(level = "debug", skip(self))]
 pub(crate) async fn room_state_checked(&self, room_id: &RoomId) -> Result<Mapped<Version>> {
@@ -83,8 +84,8 @@ fn damage_as<T>(error: Error, damage: T) -> Result<T> {
 		.ok_or(error)
 }
 
-/// Finds the event one tuple holds in a room's current state, as
-/// `state_get_id` does, from storage alone.
+/// Finds the event one tuple holds in a state, as `state_get_id` does, from storage
+/// alone.
 ///
 /// A tuple the state does not hold fails as there. A cell that does not decode,
 /// or a short event id with no event id behind it or a damaged one, is

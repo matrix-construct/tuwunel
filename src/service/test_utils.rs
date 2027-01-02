@@ -17,7 +17,7 @@ use std::{
 	any::Any,
 	env::{current_exe, temp_dir, var, var_os},
 	fs::remove_dir_all,
-	iter::once,
+	iter::{empty, once},
 	panic::AssertUnwindSafe,
 	path::{Path, PathBuf},
 	pin::{Pin, pin},
@@ -71,7 +71,8 @@ use tuwunel_core::{
 	},
 	metrics::Metrics,
 	utils::{
-		BoolExt, IterStream, calculate_hash, random_string, sys::command_without_env_prefixes,
+		BoolExt, IterStream, calculate_hash, random_string, stream::TryReadyExt,
+		sys::command_without_env_prefixes,
 	},
 };
 use tuwunel_matrix::{
@@ -115,8 +116,8 @@ use crate::{
 	Service as _, Services,
 	appservice::RegistrationInfo,
 	rooms::{
-		short::ShortStateHash, state::Events, state_cache::MembershipUpdate,
-		timeline::RoomMutexGuard,
+		manifold::current_rows, short::ShortStateHash, state::Events,
+		state_cache::MembershipUpdate, timeline::RoomMutexGuard,
 	},
 	users,
 	users::NewDevice,
@@ -872,18 +873,54 @@ pub(crate) async fn imported_user(services: &Services, user_id: &UserId, hash: &
 
 /// Points the room's current state at a snapshot, under the room's state lock.
 ///
-/// The guard drops once the pointer is written, so the caller holds no lock
-/// afterwards.
+/// The rows of the room's current state change in the same write, as a live one
+/// leaves them: they hold the version the handle names, and nothing when it names
+/// none. The guard drops with the write, so the caller holds no lock afterwards.
+///
+/// # Panics
+///
+/// When a read fails: of the handle's version, of the room's rows or of the
+/// version's cells. A handle that names no version is no failure.
+#[tracing::instrument(level = "debug", skip_all)]
 pub(crate) async fn set_room_state(
 	services: &Services,
 	room_id: &RoomId,
 	shortstatehash: ShortStateHash,
 ) {
+	let manifold = &services.manifold;
 	let lock = services.state.mutex.lock(room_id).await;
-
-	services
+	let txn = services
 		.state
-		.set_room_state(room_id, shortstatehash, &lock);
+		.stage_room_state(services.db.txn(), room_id, shortstatehash, &lock);
+
+	let (txn, _) = manifold
+		.stage_current_clear(txn, room_id)
+		.await
+		.expect("the rows of the room's current state are read");
+
+	let version = manifold
+		.resolve(shortstatehash)
+		.await
+		.expect("the handle is resolved");
+
+	let Some(version) = version else {
+		txn.execute();
+		return;
+	};
+
+	let named = manifold.stage_currents(txn, current_rows(room_id, shortstatehash, empty()));
+
+	manifold
+		.version_full(&version)
+		.ready_try_fold(named, |txn, (cell, event)| {
+			let rows = current_rows(room_id, shortstatehash, once((&cell, Some(event))));
+			let cell_row = rows.skip(1); // the version row, staged above
+
+			Ok(manifold.stage_currents(txn, cell_row))
+		})
+		.await
+		.expect("the version's cells are read")
+		.execute();
 }
 
 /// Returns a room's forward extremities, in key order.

@@ -37,7 +37,7 @@ use crate::{
 		migrations,
 	},
 	rooms::manifold::{At, tests::writer::write_rows},
-	test_utils::{fixture, open_server, readonly_server},
+	test_utils::{fixture, open_server, readonly_server, set_room_state},
 };
 
 mod manifold;
@@ -855,7 +855,7 @@ async fn identity_only_heal_invalidates_space_summaries() -> Result {
 
 	db["eventid_shorteventid"].insert(b"$child:example.org", 31_u64.to_be_bytes());
 	write_rows(services, space, At::Chain(41), &[(child, Some(31))]);
-	db["roomid_shortstatehash"].insert(space, 41_u64.to_be_bytes());
+	set_room_state(services, space, 41).await;
 	db["roomid_spacehierarchy"].insert(space, b"cached summary");
 	db["roomid_version"].insert(space, b"1");
 	assert_eq!(
