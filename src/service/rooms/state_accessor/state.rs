@@ -13,7 +13,9 @@ mod tests;
 
 use std::vec::IntoIter;
 
-use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
+use futures::{
+	FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt, stream::TryReadyChunksError,
+};
 use ruma::{
 	OwnedEventId, UserId,
 	events::{
@@ -29,7 +31,10 @@ use tuwunel_core::{
 	Err, Error, Result, at, err, implement,
 	utils::{
 		result::FlatOk,
-		stream::{BroadbandExt, IterStream, ReadyExt, TryIgnore, TryTools, WidebandExt},
+		stream::{
+			BroadbandExt, IterStream, ReadyExt, TryIgnore, TryTools, WidebandExt,
+			automatic_amplification,
+		},
 	},
 };
 use tuwunel_matrix::{Event, EventTypeExt, Pdu, StateKey, TypeStateKey};
@@ -573,7 +578,8 @@ where
 		.map_ok(Vec::into_iter)
 }
 
-/// Streams the resolvable event IDs of a snapshot, in its order.
+/// Streams the resolvable event IDs of a snapshot, in the order of
+/// [`Self::state_full_keyed`].
 ///
 /// Best effort: a snapshot that fails to load yields nothing (a debug build
 /// panics on it, as `ignore_err` does), and an entry whose event ID does not
@@ -633,7 +639,8 @@ where
 		.ready_filter_map(Result::ok)
 }
 
-/// Streams every entry's short event ID in a snapshot, in its order.
+/// Streams every entry's short event ID in a snapshot, in the order of
+/// [`Self::state_full_keyed`].
 ///
 /// A base that does not resolve to a version is one error item, and a row that
 /// does not decode is an error item of its own.
@@ -658,8 +665,8 @@ fn shorteventids_on<'a>(
 
 /// Loads every entry of a state beside its key, with event IDs resolved.
 ///
-/// The whole state is read before the event IDs are looked up. Entries keep the
-/// state's order.
+/// The whole state is read before the event IDs are looked up. Entries follow the
+/// order of [`Self::state_full_keyed`].
 ///
 /// # Errors
 ///
@@ -686,10 +693,34 @@ where
 		.await
 }
 
-/// Streams every entry of a snapshot beside its key, in the snapshot's order.
+/// Streams the entries of a state whose event IDs resolve, each beside its key.
 ///
-/// A base that does not resolve to a version is one error, and a row that does
-/// not decode is an error in its cell's place.
+/// A row that does not read is an error, so a caller that writes what it derives
+/// never takes the rows that did read for the whole state. An entry whose event ID
+/// does not resolve is left out. A base that does not resolve to a version is the
+/// stream's one error.
+#[implement(super::Service)]
+pub fn state_full_keyed_resolvable<'a, Handle>(
+	&'a self,
+	base: Handle,
+) -> impl Stream<Item = Result<(TypeStateKey, OwnedEventId)>> + Send + 'a
+where
+	Handle: Into<Base<'a>>,
+{
+	self.state_full_keyed(base)
+		.boxed() // symbol length
+		.try_ready_chunks(automatic_amplification())
+		.map_err(|TryReadyChunksError(_, error)| error)
+		.map_ok(|batch| self.batch_ids(batch).map(Ok))
+		.try_flatten()
+}
+
+/// Streams every entry of a snapshot beside its key.
+///
+/// The entries come in the order of the rows read, in which a room's current state
+/// places a state key before its extensions and any other state places it after
+/// them. A base that does not resolve to a version is one error, and a row that
+/// does not decode is an error of its own.
 #[implement(super::Service)]
 pub fn state_full_keyed<'a, Handle>(
 	&'a self,
@@ -706,5 +737,7 @@ pub(super) fn keyed_on<'a>(
 	&'a self,
 	version: &Version,
 ) -> impl Stream<Item = Result<KeyedEntry>> + Send + use<'a> {
-	self.services.manifold.version_full(version)
+	self.services
+		.manifold
+		.version_full_current(version)
 }

@@ -3,7 +3,7 @@ use std::{
 	sync::atomic::{AtomicBool, Ordering},
 };
 
-use futures::{Stream, StreamExt, TryFutureExt, TryStreamExt};
+use futures::{Stream, TryFutureExt, TryStreamExt};
 use ruma::{EventId, OwnedEventId, RoomId, RoomVersionId};
 use serde::Deserialize;
 use tuwunel_core::{
@@ -61,13 +61,14 @@ pub async fn resolve_and_force_state(
 
 /// Resolves a room's current state with `incoming_state`.
 ///
-/// The current state is read best effort: an entry whose key or event ID does
-/// not resolve is left out of its fork.
+/// An entry of the current state whose event ID does not resolve is left out of its
+/// fork. A row of it that cannot be read fails the resolution, whose result
+/// replaces the current state and would remove that row's cell.
 ///
 /// # Errors
 ///
-/// A room without a current state, an auth chain that does not load, and a
-/// failed resolution are errors.
+/// A room without a current state, a row of it that cannot be read, an auth chain
+/// that does not load, and a failed resolution are errors.
 #[implement(super::Service)]
 #[tracing::instrument(
 	name = "state",
@@ -94,9 +95,9 @@ pub async fn resolve_state(
 	let current_state: StateMap<_> = self
 		.services
 		.state_accessor
-		.view_full_keyed_ids(current_sstatehash.into())
-		.collect()
-		.await;
+		.state_full_keyed_resolvable(current_sstatehash)
+		.try_collect()
+		.await?;
 
 	trace!("Loading fork states");
 	let fork_states = [current_state, incoming_state];

@@ -17,6 +17,7 @@ use tuwunel_core::{
 	config::Figment,
 	utils::future::{pending_after, within},
 };
+use tuwunel_database::{Interfix, serialize_key};
 use tuwunel_matrix::{EventTypeExt, pdu::PduBuilder, room::state::resolution::StateMap};
 
 use crate::{
@@ -228,6 +229,51 @@ async fn a_failed_fork_auth_chain_refuses_the_resolution() -> Result {
 	assert!(refused, "a fork without its chain was resolved: {resolved:?}");
 
 	Ok(())
+}
+
+/// A current state with a row that cannot be read refuses the resolution.
+///
+/// The row naming the state's version is damaged, and then the row of one cell.
+/// Forcing a state resolved from the remaining rows would remove the unread cells
+/// from the room.
+#[tokio::test]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_damaged_current_state_refuses_the_resolution() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!damaged:localhost");
+	let rows = &services.db["roomcell_shorteventid"];
+
+	timeline_room(services, room_id, public_room(services, room_id)?).await?;
+
+	let current = pointer(services, room_id).await?;
+	let remote = full_state(services, current).await?;
+	let damaged = [
+		("version row", serialize_key((room_id, Interfix))?),
+		("cell", serialize_key((room_id, "m.room.join_rules", ""))?),
+	];
+
+	for (name, key) in damaged {
+		let stored = rows.get(&key).await?.to_vec();
+
+		rows.insert(&key, [1_u8; 7]);
+
+		let forced = force_set(services, room_id, remote.clone()).await;
+
+		assert!(forced.is_err(), "a state with a damaged {name} was resolved");
+		assert_eq!(
+			pointer(services, room_id).await?,
+			current,
+			"the pointer moved over a damaged {name}"
+		);
+
+		rows.insert(&key, stored);
+	}
+
+	force_set(services, room_id, remote).await
 }
 
 /// A current entry whose event does not resolve is left out of its fork.

@@ -23,8 +23,9 @@ use crate::{
 		state_accessor::Service,
 	},
 	test_utils::{
-		fixture, manifold_cells, manifold_fixture, manifold_state, missed, missed_once, owned_id,
-		pdu_json, refused, store_unplaced_state, with_state_key, without_admin_room,
+		alice, fixture, manifold_cells, manifold_fixture, manifold_state, missed, missed_once,
+		owned_id, pdu_json, refused, save_room_state, store_state_event, store_unplaced_state,
+		with_state_key, without_admin_room,
 	},
 };
 
@@ -156,6 +157,47 @@ async fn full_reads_route_by_meta_row() -> Result {
 		resolved_by_reads(accessor, &unresolved).await,
 		[1; 4],
 		"each read of a view built from a bare handle resolves it once"
+	);
+
+	Ok(())
+}
+
+/// A view over the room's current state replaces its cell there, and no other.
+///
+/// The state keys extend one another, and the current state orders them otherwise
+/// than an older state does.
+#[tokio::test]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn a_view_over_current_state_applies_its_cell_once() -> Result {
+	let Some(fixture) = fixture(without_admin_room()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!current:localhost");
+	let custom = StateEventType::from("org.example.cell");
+	let store = async |event_id, cell| {
+		store_state_event(services, room_id, event_id, alice(), cell, &json!({})).await
+	};
+
+	let state = StateMap::from([
+		store(event_id!("$create"), (&StateEventType::RoomCreate, "")).await?,
+		store(event_id!("$empty"), (&custom, "")).await?,
+		store(event_id!("$a"), (&custom, "a")).await?,
+		store(event_id!("$aa"), (&custom, "aa")).await?,
+	]);
+
+	let replaced = store(event_id!("$other"), (&custom, "a")).await?;
+	let pointer = save_room_state(services, room_id, &state).await?;
+	let expected = state
+		.into_iter()
+		.filter(|(key, _)| key.ne(&replaced.0))
+		.chain([replaced.clone()]);
+
+	assert_eq!(
+		overlaid_reads(services, &replaced.1, pointer).await?,
+		expected_reads(expected),
+		"the current state with one cell replaced"
 	);
 
 	Ok(())

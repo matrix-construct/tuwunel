@@ -154,6 +154,39 @@ async fn state_equals_routes_by_meta_row() -> Result {
 	Ok(())
 }
 
+/// The comparison reads the room's current state at its pointer.
+///
+/// The chain's row of the second state's topic is deleted, so the chain would give
+/// the first state's topic there.
+#[tokio::test]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn the_state_comparison_reads_current_state() -> Result {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let accessor = &services.state_accessor;
+	let pointer = seeded.versions[1];
+	let second: State = manifold_state(1).collect();
+	let topic = StateEventType::RoomTopic.with_state_key("");
+	let older = with_entry(second.clone(), topic, event_id!("$topic_a"));
+
+	seeded.drop_chain_row(services, 1, ("m.room.topic", ""))?;
+
+	assert!(
+		accessor.state_equals(pointer, &second).await?,
+		"the second state is not equal to its own entries"
+	);
+
+	assert!(
+		!accessor.state_equals(pointer, &older).await?,
+		"the second state is equal to one with the older topic"
+	);
+
+	Ok(())
+}
+
 fn with_entry(mut state: State, key: TypeStateKey, event_id: &EventId) -> State {
 	state.insert(key, event_id.to_owned());
 	state

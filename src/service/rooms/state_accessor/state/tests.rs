@@ -514,15 +514,7 @@ async fn full_reads_route_by_meta_row() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 
-	for (index, handle) in seeded.versions.into_iter().enumerate() {
-		let version = &accessor.route(handle).await?;
-		let expected = expected_full_reads(services, index).await?;
-		let by_handle = full_reads(accessor, handle).await?;
-		let by_version = full_reads(accessor, version).await?;
-
-		assert_eq!(by_handle, expected, "the state at {handle}");
-		assert_eq!(by_version, expected, "the state by the version of {handle}");
-	}
+	assert_full_reads(services, seeded.versions).await?;
 
 	let retained = accessor
 		.state_full_event_ids_omitting_members(seeded.versions[0], |_| true)
@@ -535,6 +527,44 @@ async fn full_reads_route_by_meta_row() -> Result {
 	);
 
 	Ok(())
+}
+
+/// Asserts that each full read of the manifold room's states gives what the state
+/// holds, by its handle and by its version.
+///
+/// A state's place in `states` names the cells expected of it.
+async fn assert_full_reads(services: &Services, states: [ShortStateHash; 3]) -> Result {
+	let accessor = &services.state_accessor;
+
+	for (index, handle) in states.into_iter().enumerate() {
+		let version = &accessor.route(handle).await?;
+		let expected = expected_full_reads(services, index).await?;
+		let by_handle = full_reads(accessor, handle).await?;
+		let by_version = full_reads(accessor, version).await?;
+
+		assert_eq!(by_handle, expected, "the state at {handle}");
+		assert_eq!(by_version, expected, "the state by the version of {handle}");
+	}
+
+	Ok(())
+}
+
+/// A full read at the room's pointer answers from its current state, and one of
+/// any other state from that state's own rows.
+///
+/// The chain's row of the second state's topic is deleted, so the chain would give
+/// the first state's topic there.
+#[tokio::test]
+async fn full_reads_at_the_pointer_read_current_state() -> Result {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	seeded.drop_chain_row(services, 1, ("m.room.topic", ""))?;
+
+	assert_full_reads(services, seeded.versions).await
 }
 
 #[tokio::test]

@@ -300,19 +300,26 @@ fn keyed_ids<'a, Entries>(
 where
 	Entries: Stream<Item = (TypeStateKey, ShortEventId)> + Send + 'a,
 {
-	let resolve = |batch: Vec<(TypeStateKey, ShortEventId)>| {
-		let shorteventids: Vec<_> = batch.iter().map(at!(1)).collect();
-
-		self.services
-			.short
-			.multi_get_eventid_from_short(shorteventids.into_iter().stream())
-			.zip(batch.into_iter().map(at!(0)).stream())
-			.ready_filter_map(|(event_id, key)| Some((key, event_id.ok()?)))
-	};
-
 	entries
 		.ready_chunks(automatic_amplification())
-		.flat_map(resolve)
+		.flat_map(|batch| self.batch_ids(batch))
+}
+
+/// Resolves the event IDs of one batch of keyed entries, in their order.
+///
+/// An entry whose event ID does not resolve is dropped.
+#[implement(super::Service)]
+pub(super) fn batch_ids(
+	&self,
+	batch: Vec<KeyedEntry>,
+) -> impl Stream<Item = (TypeStateKey, OwnedEventId)> + Send + '_ {
+	let shorteventids: Vec<_> = batch.iter().map(at!(1)).collect();
+
+	self.services
+		.short
+		.multi_get_eventid_from_short(shorteventids.into_iter().stream())
+		.zip(batch.into_iter().map(at!(0)).stream())
+		.ready_filter_map(|(event_id, key)| Some((key, event_id.ok()?)))
 }
 
 /// Applies a view's cell to the PDUs of its complete base.
