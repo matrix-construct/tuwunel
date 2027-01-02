@@ -16,7 +16,7 @@ use crate::{
 		tests::{A, B, C, Cell},
 	},
 	rooms::manifold::{
-		At, Put, Row,
+		At, Current, Put, Row,
 		key::{MainKey, Position, decode_cell, encoded_cmp},
 		meta::{Key, Kind, Meta},
 	},
@@ -38,6 +38,8 @@ impl Sink for Recorded {
 
 		Ok(())
 	}
+
+	fn current(&mut self, _: Current) -> Result { Ok(()) }
 
 	fn position(&mut self) -> Result<u64> {
 		let next = self.next.saturating_add(1);

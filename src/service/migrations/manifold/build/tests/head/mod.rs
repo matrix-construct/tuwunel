@@ -24,6 +24,7 @@ async fn a_pointer_off_the_tail_gets_a_copy() {
 		chain: 2,
 		detours: 2,
 		largest: 2,
+		current: 1,
 		..Built::default()
 	};
 
@@ -45,6 +46,7 @@ async fn a_pointer_equal_to_the_tail_by_content_still_gets_a_copy() {
 		head: Some(Head { version: 12, snapshot: 10 }),
 		chain: 3,
 		largest: 1,
+		current: 1,
 		..Built::default()
 	};
 
@@ -66,6 +68,7 @@ async fn the_pointer_as_tail_needs_no_copy() {
 		head: Some(Head { version: 12, snapshot: 12 }),
 		chain: 3,
 		largest: 1,
+		current: 1,
 		..Built::default()
 	};
 
@@ -85,6 +88,7 @@ async fn a_pointer_at_the_tail_weighs_the_last_snapshot() {
 		chain: 1,
 		detours: 1,
 		largest: 2,
+		current: 1,
 		..Built::default()
 	};
 
@@ -138,7 +142,12 @@ async fn an_adopted_state_is_copied_to_the_room() {
 	let copy = (30, At::Chain(30));
 	let adopted = Snapshot { dropped: 2, ..snapshot(21, [(A, 1)]) };
 	let (built, sink) = adopting([], adopted, 12, 30).await;
-	let expected = Built { dropped: 2, largest: 1, ..copied };
+	let expected = Built {
+		dropped: 2,
+		largest: 1,
+		current: 1,
+		..copied
+	};
 
 	assert_eq!(
 		(built, placements(&sink.puts).as_slice(), chain_rows(&sink.puts).as_slice()),
@@ -160,6 +169,7 @@ async fn an_adopted_state_is_copied_to_the_room() {
 		chain: 2,
 		detours: 1,
 		largest: 2,
+		current: 1,
 		..copied
 	};
 

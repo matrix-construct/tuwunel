@@ -1,4 +1,4 @@
-use futures::future::try_join4;
+use futures::future::try_join5;
 use tuwunel_core::Result;
 
 use super::{Estimate, estimate};
@@ -24,6 +24,7 @@ const MAIN: &str = "roomcellposition_shorteventid";
 const SIDE: &str = "roomgroupcellposition_shorteventid";
 const INDEX: &str = "roomposition_changedcells";
 const META: &str = "shortstatehash_statemeta";
+const CURRENT: &str = "roomcell_shorteventid";
 
 // It sorts after LINEAR, whose current state is larger.
 const STACKED: Seed = Seed {
@@ -134,7 +135,7 @@ async fn the_estimate_counts_rooms_and_current_state() -> Result {
 
 	assert_eq!(
 		(after, empty),
-		(counter, [true; 4]),
+		(counter, [true; 5]),
 		"the estimate draws no count and writes no row",
 	);
 
@@ -142,11 +143,7 @@ async fn the_estimate_counts_rooms_and_current_state() -> Result {
 	let census = census(services, &legacy).await?;
 	let built = drained(&legacy, &census, Count::default()).await?;
 
-	assert_eq!(
-		Count { current: Total::default(), ..rows },
-		built,
-		"the estimate's rows by map are the build's",
-	);
+	assert_eq!(rows, built, "the estimate's rows by map are the build's");
 
 	Ok(())
 }
@@ -233,15 +230,16 @@ async fn a_migrated_database_is_not_estimated() -> Result {
 	Ok(())
 }
 
-async fn maps_are_empty(services: &Services) -> Result<[bool; 4]> {
+async fn maps_are_empty(services: &Services) -> Result<[bool; 5]> {
 	let db = &services.db;
-	let (main, side, index, meta) = try_join4(
+	let (main, side, index, meta, current) = try_join5(
 		db[MAIN].is_empty(),
 		db[SIDE].is_empty(),
 		db[INDEX].is_empty(),
 		db[META].is_empty(),
+		db[CURRENT].is_empty(),
 	)
 	.await?;
 
-	Ok([main, side, index, meta])
+	Ok([main, side, index, meta, current])
 }

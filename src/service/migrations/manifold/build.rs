@@ -3,7 +3,8 @@
 //! A snapshot becomes a one-version side group on the chain's tail when the
 //! snapshot after it differs from the tail in strictly fewer cells than from
 //! it; a tie extends the chain. Every snapshot keeps its handle as its
-//! position.
+//! position. The state at a room's pointer also becomes its current state, unless
+//! the pointer is skipped.
 
 #[cfg(test)]
 mod tests;
@@ -26,7 +27,7 @@ use super::{
 	sink::Sink,
 };
 use crate::rooms::{
-	manifold::{At, Change, key::encoded_cmp, version_rows},
+	manifold::{At, Change, current_rows, key::encoded_cmp, version_rows},
 	short::ShortStateHash,
 };
 
@@ -72,6 +73,10 @@ pub struct Built {
 
 	/// The most cells one of the room's snapshots held as read.
 	pub largest: u64,
+
+	/// Cells of the room's current state; zero when the room has no pointer or its
+	/// pointer is skipped.
+	pub current: u64,
 }
 
 /// Where a room's state ends after the migration.
@@ -173,8 +178,9 @@ async fn adopted(legacy: &Legacy, room: &Room) -> Result<Option<Snapshot>> {
 /// is the pointer or there is no pointer, and otherwise at a copy of the
 /// pointer's state, drawn above `ceiling`, the highest handle any room of the
 /// census places at. A pointer whose state neither streamed by nor was adopted
-/// is skipped: the room gets no head. The caller ends the room with
-/// [`Sink::room_done`].
+/// is skipped: the room gets no head. A room with a pointer and a head also gets
+/// its current state, the pointer's state under the head's version. The caller
+/// ends the room with [`Sink::room_done`].
 ///
 /// `adopted` is the pointer's snapshot when no room claims it: its state is
 /// held from the start, never placed.
@@ -322,7 +328,8 @@ fn place<S: Sink>(self, lookahead: Lookahead<'_>, sink: &mut S) -> Result<Self> 
 ///
 /// That is the tail when it is the pointer or there is no pointer, else a copy
 /// of the pointer's state; a pointer whose state the build never held is
-/// skipped.
+/// skipped. Where a pointer ends, its state fills the room's current state, after
+/// the version it names.
 #[implement(Build, params = "<'_>")]
 fn ended<S: Sink>(self, ceiling: ShortStateHash, sink: &mut S) -> Result<Built> {
 	let Self {
@@ -335,20 +342,20 @@ fn ended<S: Sink>(self, ceiling: ShortStateHash, sink: &mut S) -> Result<Built> 
 	} = self;
 
 	let tail = tail.as_ref();
-	let last = tail.map(|&(handle, _)| handle);
 	let head = |version, snapshot| Head { version, snapshot };
 
-	match (pointer, pointer_state) {
-		| (None, _) => Ok(Built {
-			head: last.map(|last| head(last, last)),
+	match (pointer, tail, pointer_state) {
+		| (None, ..) => Ok(Built {
+			head: tail.map(|&(last, _)| head(last, last)),
 			..built
 		}),
-		| (Some(pointer), _) if last == Some(pointer) => Ok(Built {
+		| (Some(pointer), Some((last, cells)), _) if *last == pointer => Ok(Built {
 			head: Some(head(pointer, pointer)),
+			current: fill(sink, room_id, pointer, cells)?,
 			..built
 		}),
-		| (Some(_), None) => Ok(Built { skipped: true, ..built }),
-		| (Some(pointer), Some(state)) => {
+		| (Some(_), _, None) => Ok(Built { skipped: true, ..built }),
+		| (Some(pointer), _, Some(state)) => {
 			let position = sink.position()?;
 			let (at, changes) = copy(room_id, tail, &state, position, ceiling)?;
 
@@ -356,6 +363,7 @@ fn ended<S: Sink>(self, ceiling: ShortStateHash, sink: &mut S) -> Result<Built> 
 
 			Ok(Built {
 				head: Some(head(position, pointer)),
+				current: fill(sink, room_id, position, &state)?,
 				..built.counted(at)
 			})
 		},
@@ -467,6 +475,24 @@ where
 
 fn emit<S: Sink>(sink: &mut S, room_id: &RoomId, at: At, changes: &[Change]) -> Result {
 	version_rows(room_id, at, changes).try_for_each(|put| sink.put(put))
+}
+
+/// Hands the sink a room's whole current state at a version, and counts its
+/// cells.
+///
+/// A state without cells still has its version row, which the count leaves out.
+fn fill<S: Sink>(
+	sink: &mut S,
+	room_id: &RoomId,
+	version: ShortStateHash,
+	cells: &[(TypeStateKey, ShortEventId)],
+) -> Result<u64> {
+	let present = cells
+		.iter()
+		.map(|(cell, event)| (cell, Some(*event)));
+
+	current_rows(room_id, version, present).try_for_each(|row| sink.current(row))?;
+	try_into(cells.len())
 }
 
 // The pointer's state while the build holds it: kept after its release, or

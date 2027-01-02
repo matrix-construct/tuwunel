@@ -34,7 +34,8 @@ use crate::{
 type Heads<'a> = [(&'a RoomId, Head)];
 
 /// The state maps the migration writes.
-const MAPS: [&str; 4] = [
+const MAPS: [&str; 5] = [
+	"roomcell_shorteventid",
 	"roomcellposition_shorteventid",
 	"roomgroupcellposition_shorteventid",
 	"roomposition_changedcells",

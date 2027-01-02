@@ -18,7 +18,8 @@ use crate::{
 	test_utils::{ExpectedRow, caught, expected_at_write, failed_read, fixture, phased_fixture},
 };
 
-const STATE_MAPS: [&str; 4] = [
+const STATE_MAPS: [&str; 5] = [
+	"roomcell_shorteventid",
 	"roomcellposition_shorteventid",
 	"roomgroupcellposition_shorteventid",
 	"roomposition_changedcells",

@@ -5,16 +5,15 @@
 mod tests;
 
 use tuwunel_core::{Result, implement};
+use tuwunel_database::Txn;
 
 use crate::{
 	Services,
 	rooms::{
-		manifold::{Current, Put, Row},
+		manifold::{Current, Put, Row, Service as Manifold},
 		short::ShortStateHash,
 	},
 };
-
-type Puts = Vec<Put>;
 
 /// Rows per write; a starting value, to be set from measurements of real
 /// stores.
@@ -34,6 +33,15 @@ pub trait Sink {
 	///
 	/// A write the sink makes on the way fails.
 	fn put(&mut self, put: Put) -> Result;
+
+	/// Takes one row of a room's current state.
+	///
+	/// The sink may hold this row until the room ends, as with [`Self::put`].
+	///
+	/// # Errors
+	///
+	/// A write the sink makes on the way fails.
+	fn current(&mut self, current: Current) -> Result;
 
 	/// Draws the position of a room's tail copy.
 	///
@@ -62,7 +70,7 @@ pub trait Sink {
 /// Its writes are not synced; the caller syncs before anything depends on them.
 pub struct Stage<'a> {
 	services: &'a Services,
-	batch: Puts,
+	txn: Option<Txn>,
 	rows: u64,
 }
 
@@ -105,21 +113,15 @@ pub struct Count {
 
 /// Starts a sink writing into the services' database.
 ///
-/// The batch starts empty; the first write waits until it fills or the room
+/// The first row opens a write, which waits until it holds a batch or the room
 /// ends.
 #[implement(Stage, generics = "<'a>", params = "<'a>")]
 #[must_use]
-pub fn new(services: &'a Services) -> Self {
-	Self {
-		services,
-		batch: Puts::with_capacity(BATCH),
-		rows: 0,
-	}
-}
+pub fn new(services: &'a Services) -> Self { Self { services, txn: None, rows: 0 } }
 
 /// Returns how many rows this sink has taken.
 ///
-/// The count includes rows still waiting in the batch.
+/// The count includes rows still waiting in the open write.
 #[implement(Stage, params = "<'_>")]
 #[inline]
 #[must_use]
@@ -127,37 +129,45 @@ pub fn rows(&self) -> u64 { self.rows }
 
 impl Sink for Stage<'_> {
 	fn put(&mut self, put: Put) -> Result {
-		self.batch.push(put);
-		self.rows = self.rows.saturating_add(1);
+		self.stage(|manifold, txn| manifold.stage_put(txn, put))
+	}
 
-		if self.batch.len() < BATCH {
-			return Ok(());
-		}
-
-		self.flush()
+	fn current(&mut self, current: Current) -> Result {
+		self.stage(|manifold, txn| manifold.stage_current(txn, current))
 	}
 
 	// No reader runs during the migration, so the count is retired at once.
 	fn position(&mut self) -> Result<ShortStateHash> { Ok(*self.services.globals.next_count()) }
 
-	fn room_done(&mut self) -> Result { self.flush() }
+	fn room_done(&mut self) -> Result { self.txn.take().map_or(Ok(()), Txn::try_write) }
 }
 
-/// Writes the pending rows in one batch.
+/// Stages one row in the open write, opening one when none waits.
 ///
-/// An empty batch opens no transaction.
+/// Rows of both kinds share the write, and fill its batch together.
 #[implement(Stage, params = "<'_>")]
-fn flush(&mut self) -> Result {
-	if self.batch.is_empty() {
-		return Ok(());
+fn stage<Staged>(&mut self, row: Staged) -> Result
+where
+	Staged: FnOnce(&Manifold, Txn) -> Txn,
+{
+	let txn = self
+		.txn
+		.take()
+		.unwrap_or_else(|| self.services.db.txn());
+
+	self.rows = self.rows.saturating_add(1);
+	self.txn = retained(row(&self.services.manifold, txn))?;
+
+	Ok(())
+}
+
+/// Keeps a write for more rows, or commits it once it holds a batch.
+fn retained(txn: Txn) -> Result<Option<Txn>> {
+	if txn.len() < BATCH {
+		return Ok(Some(txn));
 	}
 
-	let manifold = &self.services.manifold;
-	let txn = self.services.db.txn();
-
-	manifold
-		.stage_rows(txn, self.batch.drain(..))
-		.try_write()
+	txn.try_write().map(|()| None)
 }
 
 impl Sink for Count {
@@ -173,40 +183,19 @@ impl Sink for Count {
 		Ok(())
 	}
 
+	fn current(&mut self, current: Current) -> Result {
+		self.current = match current {
+			| Current::Cell(row) | Current::Version(row) => self.current.add(&row),
+			| Current::Removed(_) => self.current,
+		};
+
+		Ok(())
+	}
+
 	// Above every handle, so a copy's position rises; a dry run draws no count.
 	fn position(&mut self) -> Result<ShortStateHash> { Ok(ShortStateHash::MAX) }
 
 	fn room_done(&mut self) -> Result { Ok(()) }
-}
-
-/// Returns the count with a room's current state rows added.
-///
-/// The by-value form of [`Count::current`], for a count carried through a
-/// fold.
-#[implement(Count)]
-#[must_use]
-pub fn with_current<Rows>(mut self, rows: Rows) -> Self
-where
-	Rows: IntoIterator<Item = Current>,
-{
-	self.current(rows);
-	self
-}
-
-/// Counts a room's current state rows, apart from [`Sink::put`].
-///
-/// The caller passes the rows `current_rows` emits for the room's head state.
-#[implement(Count)]
-pub fn current<Rows>(&mut self, rows: Rows)
-where
-	Rows: IntoIterator<Item = Current>,
-{
-	self.current = rows
-		.into_iter()
-		.fold(self.current, |total, row| match row {
-			| Current::Cell(row) | Current::Version(row) => total.add(&row),
-			| Current::Removed(_) => total,
-		});
 }
 
 #[implement(Total)]

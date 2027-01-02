@@ -26,6 +26,7 @@ const MAIN: &str = "roomcellposition_shorteventid";
 const SIDE: &str = "roomgroupcellposition_shorteventid";
 const INDEX: &str = "roomposition_changedcells";
 const META: &str = "shortstatehash_statemeta";
+const CURRENT: &str = "roomcell_shorteventid";
 
 #[tokio::test]
 async fn a_full_batch_is_written_before_the_room_ends() -> Result {
@@ -179,7 +180,7 @@ fn count_takes_each_row_in_its_own_map() -> Result {
 	let current = Total { rows: 3, bytes };
 
 	assert_eq!(
-		count.with_current(current_rows(room_id, 14, cells())),
+		filled(count, current_rows(room_id, 14, cells()))?,
 		Count { current, ..expected },
 		"a current state's rows add to the current total alone",
 	);
@@ -214,7 +215,7 @@ async fn the_count_equals_what_the_stage_writes() -> Result {
 
 	assert_eq!(dry, (counter, Count::default()), "the count draws no count and writes no row");
 	assert!(
-		[count.main, count.side, count.index, count.meta]
+		[count.main, count.side, count.index, count.meta, count.current]
 			.iter()
 			.all(|total| total.rows > 0),
 		"the seed writes rows in every map but the tails: {count:?}",
@@ -231,19 +232,35 @@ async fn the_count_equals_what_the_stage_writes() -> Result {
 	Ok(())
 }
 
-fn taken<S, Puts>(mut sink: S, puts: Puts) -> Result<S>
+fn taken<S, Puts>(sink: S, puts: Puts) -> Result<S>
 where
 	S: Sink,
 	Puts: IntoIterator<Item = Put>,
 {
-	puts.into_iter()
-		.try_for_each(|put| sink.put(put))?;
-
-	Ok(sink)
+	fed(sink, puts, S::put)
 }
 
 fn ended<S: Sink>(mut sink: S) -> Result<S> {
 	sink.room_done()?;
+
+	Ok(sink)
+}
+
+fn filled<S, Rows>(sink: S, rows: Rows) -> Result<S>
+where
+	S: Sink,
+	Rows: IntoIterator<Item = Current>,
+{
+	fed(sink, rows, S::current)
+}
+
+fn fed<S, Rows>(mut sink: S, rows: Rows, take: fn(&mut S, Rows::Item) -> Result) -> Result<S>
+where
+	S: Sink,
+	Rows: IntoIterator,
+{
+	rows.into_iter()
+		.try_for_each(|row| take(&mut sink, row))?;
 
 	Ok(sink)
 }
@@ -305,22 +322,16 @@ fn current_size(current: &Current) -> u64 {
 	}
 }
 
-// The rows and bytes the four maps hold, the meta map's tail rows apart.
+// The rows and bytes the state maps hold, the meta map's tail rows apart.
 async fn scanned(services: &Services) -> Result<Count> {
 	let db = &services.db;
 	let main = totalled(&db[MAIN]).await?;
 	let side = totalled(&db[SIDE]).await?;
 	let index = totalled(&db[INDEX]).await?;
 	let (meta, tail) = meta_totals(&db[META]).await?;
+	let current = totalled(&db[CURRENT]).await?;
 
-	Ok(Count {
-		main,
-		side,
-		index,
-		meta,
-		tail,
-		current: Total::default(),
-	})
+	Ok(Count { main, side, index, meta, tail, current })
 }
 
 async fn totalled(map: &Arc<Map>) -> Result<Total> {

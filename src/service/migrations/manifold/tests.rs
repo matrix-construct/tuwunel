@@ -16,7 +16,10 @@ use std::{array::from_fn, cell::Cell as StdCell, fmt::Write, iter::once};
 use futures::TryStreamExt;
 use ruma::{OwnedEventId, RoomId};
 use serde_json::json;
-use tuwunel_core::{Error, Result, arrayvec::ArrayString, err};
+use tuwunel_core::{
+	Error, Result, arrayvec::ArrayString, err, itertools::Itertools, result::NotFound,
+	utils::OptionExt,
+};
 use tuwunel_database::Database;
 
 use super::{
@@ -38,7 +41,11 @@ use crate::{
 		markers::{present as stamped, stamp as stamp_marker},
 	},
 	rooms::{
-		manifold::meta::{Kind, Meta},
+		manifold::{
+			key::encoded_cmp,
+			meta::{Kind, Meta},
+			tests::writer::current_rows_of,
+		},
 		short::ShortStateHash,
 	},
 	test_utils::{alice, caught, failed_read, phased_fixture, refuses},
@@ -98,7 +105,8 @@ pub(super) const POINTERLESS: &str = "!pointerless:localhost";
 const META: &str = "shortstatehash_statemeta";
 
 // The columns the step writes.
-const STATE_MAPS: [&str; 4] = [
+const STATE_MAPS: [&str; 5] = [
+	"roomcell_shorteventid",
 	"roomcellposition_shorteventid",
 	"roomgroupcellposition_shorteventid",
 	"roomposition_changedcells",
@@ -472,7 +480,8 @@ fn plant_stale(services: &Services) {
 ///
 /// A room whose seed gave it a pointer to a readable snapshot also has its
 /// current state compared with that snapshot, since a room whose state was
-/// copied now points at the copy.
+/// copied now points at the copy. Every room's rows of current state are its
+/// pointer's state.
 ///
 /// # Errors
 ///
@@ -490,6 +499,8 @@ pub(super) async fn assert_reads_as_blobs(services: &Services) -> Result {
 
 			assert_eq!(migrated, state, "{room_id}: {handle} reads as its snapshot");
 		}
+
+		assert_current_state(services, room_id).await?;
 
 		let Some(seeded) = seeded_pointer(room_id) else {
 			continue;
@@ -513,6 +524,37 @@ pub(super) async fn assert_reads_as_blobs(services: &Services) -> Result {
 			"{room_id}'s current state at {pointer} reads as its seeded snapshot {seeded}"
 		);
 	}
+
+	Ok(())
+}
+
+/// Asserts a room's rows of current state hold the state its pointer names.
+///
+/// A room without a pointer, or whose pointer names no version, has none.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_current_state(services: &Services, room_id: &RoomId) -> Result {
+	let pointer = services
+		.state
+		.get_room_shortstatehash(room_id)
+		.await
+		.present()?;
+
+	let state = pointer
+		.try_map_async(|pointer| migrated_state(services, pointer))
+		.await?
+		.flatten();
+
+	let (version, cells) = current_rows_of(services, room_id).await?;
+	let cells: Cells = cells
+		.into_iter()
+		.sorted_by(|(a, _), (b, _)| encoded_cmp(a, b))
+		.collect();
+
+	let expected = state
+		.map(|state| (pointer, state))
+		.unwrap_or_default();
+
+	assert_eq!((version, cells), expected, "{room_id}'s current state is its pointer's");
 
 	Ok(())
 }

@@ -109,6 +109,7 @@ async fn migrated_rooms_read_as_their_blobs() -> Result {
 		chain: 2,
 		detours: 2,
 		largest: 3,
+		current: 2,
 		..Built::default()
 	};
 
@@ -123,6 +124,7 @@ async fn migrated_rooms_read_as_their_blobs() -> Result {
 		chain: 2,
 		detours: 1,
 		largest: 3,
+		current: 2,
 		..built_at(22)
 	};
 
@@ -130,6 +132,7 @@ async fn migrated_rooms_read_as_their_blobs() -> Result {
 		chain: 2,
 		dropped: 1,
 		largest: 2,
+		current: 2,
 		..built_at(61)
 	};
 
@@ -137,18 +140,27 @@ async fn migrated_rooms_read_as_their_blobs() -> Result {
 		chain: 2,
 		dropped: 1,
 		largest: 3,
+		current: 3,
 		..built_at(71)
 	};
 
+	let linear = Built {
+		chain: 3,
+		largest: 3,
+		current: 3,
+		..built_at(12)
+	};
+
+	let held = Built { head: built_at(82).head, ..linear };
 	let expected = [
-		(0, Built { chain: 3, largest: 3, ..built_at(12) }),
+		(0, linear),
 		(1, detour),
 		(2, copied),
 		(3, skipped),
 		(4, Built { chain: 2, largest: 3, ..built_at(51) }),
 		(5, duplicate),
 		(6, alias),
-		(7, Built { chain: 3, largest: 3, ..built_at(82) }),
+		(7, held),
 	]
 	.map(|(index, built)| (room(index), built));
 

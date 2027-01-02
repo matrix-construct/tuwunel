@@ -2,32 +2,24 @@
 //! writing.
 //!
 //! The census and the builder are the migration's own, handed a sink that
-//! counts each row instead of writing it. Current state rows, which the
-//! migration's builder does not yet emit, are counted from each room's head
-//! state through the emitter its writer will use.
+//! counts each row instead of writing it.
 
 #[cfg(test)]
 mod tests;
 
-use futures::{TryFutureExt, TryStreamExt};
-use ruma::RoomId;
-use tuwunel_core::{Err, Result, boxed, utils::math::try_into};
+use tuwunel_core::{
+	Err, Result, boxed,
+	utils::{math::try_into, stream::TryReadyExt},
+};
 
 use super::{
 	MARKER,
-	build::{Built, Head, build_rooms},
+	build::{Built, build_rooms},
 	census::{Census, census},
-	legacy::{Cells, Legacy, Snapshot},
+	legacy::Legacy,
 	sink::Count,
 };
-use crate::{
-	Services,
-	migrations::markers::present as stamped,
-	rooms::{manifold::current_rows, short::ShortStateHash},
-};
-
-// A head's version and the cells its snapshot holds.
-type HeadState = (ShortStateHash, Cells);
+use crate::{Services, migrations::markers::present as stamped};
 
 /// What migrating this database's room state would write, and the working set
 /// it would hold.
@@ -100,7 +92,6 @@ pub async fn estimate(services: &Services) -> Result<Estimate> {
 	let census = census(services, &legacy).await?;
 	let survey = surveyed(&legacy, &census)?;
 	let (rows, estimate) = built(&legacy, &census, survey, Count::default()).await?;
-	let rows = Count { current: estimate.rows.current, ..rows };
 
 	Ok(Estimate { rows, ..estimate })
 }
@@ -126,8 +117,8 @@ fn surveyed(legacy: &Legacy, census: &Census) -> Result<Estimate> {
 	})
 }
 
-// The build holds its count until its stream ends, so the fold counts current
-// state rows into the estimate's own.
+// The build holds its count until its stream ends, so the count comes back beside
+// what the fold tallied.
 async fn built(
 	legacy: &Legacy,
 	census: &Census,
@@ -146,73 +137,27 @@ async fn rooms_tallied(
 	rows: &mut Count,
 ) -> Result<Estimate> {
 	build_rooms(legacy, census, rows)
-		.try_fold(survey, |estimate, room| tallied(legacy, census, estimate, room))
-		.await
-}
-
-// A room's current state is read as its build ends, so one room's state is
-// held at a time. A pointerless room's head is its last chain version, which
-// gets no current state, and a skipped pointer has no head.
-async fn tallied(
-	legacy: &Legacy,
-	census: &Census,
-	estimate: Estimate,
-	(room_id, built): (&RoomId, Built),
-) -> Result<Estimate> {
-	let pointer = census
-		.rooms
-		.get(room_id)
-		.and_then(|room| room.pointer);
-
-	let state = head_state(legacy, pointer.and(built.head)).await?;
-	let estimate = with_build(estimate, built);
-	let Some((version, cells)) = state else {
-		return Ok(estimate);
-	};
-
-	counted_current(estimate, room_id, version, &cells)
-}
-
-async fn head_state(legacy: &Legacy, head: Option<Head>) -> Result<Option<HeadState>> {
-	let Some(Head { version, snapshot }) = head else {
-		return Ok(None);
-	};
-
-	legacy
-		.full_state(snapshot)
-		.map_ok(|Snapshot { state, .. }| state.map(|cells| (version, cells)))
+		.ready_try_fold(survey, |estimate, (_, built)| Ok(with_build(estimate, built)))
 		.await
 }
 
 fn with_build(
 	estimate: Estimate,
 	Built {
-		skipped, unreadable, dropped, largest, ..
+		skipped,
+		unreadable,
+		dropped,
+		largest,
+		current,
+		..
 	}: Built,
 ) -> Estimate {
 	Estimate {
 		largest_read: estimate.largest_read.max(largest),
+		largest_state: estimate.largest_state.max(current),
 		skipped: estimate.skipped.saturating_add(skipped.into()),
 		unreadable: estimate.unreadable.saturating_add(unreadable),
 		dropped: estimate.dropped.saturating_add(dropped),
 		..estimate
 	}
-}
-
-fn counted_current(
-	estimate: Estimate,
-	room_id: &RoomId,
-	version: ShortStateHash,
-	cells: &Cells,
-) -> Result<Estimate> {
-	let largest_state = estimate.largest_state.max(try_into(cells.len())?);
-	let present = cells
-		.iter()
-		.map(|(cell, event)| (cell, Some(*event)));
-
-	let rows = estimate
-		.rows
-		.with_current(current_rows(room_id, version, present));
-
-	Ok(Estimate { rows, largest_state, ..estimate })
 }

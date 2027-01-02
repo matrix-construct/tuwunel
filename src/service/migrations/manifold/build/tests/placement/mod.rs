@@ -66,6 +66,7 @@ async fn a_linear_room_writes_one_chain() {
 		head: Some(Head { version: 12, snapshot: 12 }),
 		chain: 3,
 		largest: 3,
+		current: 3,
 		..Built::default()
 	};
 
@@ -94,6 +95,7 @@ async fn equal_snapshots_stay_on_the_chain_and_a_turn_detours() {
 		chain: 3,
 		detours: 1,
 		largest: 2,
+		current: 1,
 		..Built::default()
 	};
 
