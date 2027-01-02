@@ -77,8 +77,13 @@ pub enum Effect {
 	/// record names, or as the room is when the record runs if it names none.
 	Federation,
 
-	/// Queues the event for the appservices it concerns, as the registry, the
-	/// room's aliases and its membership are when the record runs.
+	/// Queues the event for the appservices it concerns.
+	///
+	/// The registry and the room's aliases are read as they are when the record
+	/// runs, and the room's membership in the room state the record names, for
+	/// which the membership index answers while the room is still in it. A record
+	/// naming none, or one of a purged room, reads the membership as it is when
+	/// the record runs too.
 	Appservice,
 
 	/// Under the room's state lock, records the standing replies of an event

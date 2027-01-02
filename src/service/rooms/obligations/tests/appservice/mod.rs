@@ -1,10 +1,16 @@
 //! An appservice record queues its event for the appservices it concerns, as
-//! the registry, the room's aliases and its membership are when it runs.
+//! the registry and the room's aliases are when it runs, and its membership in
+//! the room state the record names.
+//!
+//! The tests here seed empty records, as those staged before records named their
+//! state are, so each run reads the room's current membership.
 //!
 //! Once the registry has loaded, the run reads the interest of every
 //! registration with a URL before it stages any queue row, so a failed read
 //! queues nothing. It holds the registry through its commit's flush, so an
 //! unregister falls wholly before the run or after it.
+
+mod state;
 
 use std::sync::atomic::Ordering;
 
