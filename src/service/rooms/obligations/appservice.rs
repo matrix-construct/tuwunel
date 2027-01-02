@@ -7,7 +7,7 @@
 use tuwunel_core::{Result, implement};
 use tuwunel_matrix::pdu::PduEvent;
 
-use super::{Service, key::unvalued};
+use super::{Service, key::appservice_state};
 use crate::appservice::{Ids, Registrations};
 
 /// The appservices an appservice record's event goes to, as the run reads them
@@ -20,7 +20,7 @@ use crate::appservice::{Ids, Registrations};
 ///
 /// # Panics
 ///
-/// On a `value` holding anything: an appservice record's value is empty.
+/// If `value` is neither empty nor eight bytes long.
 #[implement(Service)]
 pub(super) async fn interested<'a>(
 	&self,
@@ -28,7 +28,7 @@ pub(super) async fn interested<'a>(
 	pdu: &PduEvent,
 	value: &[u8],
 ) -> Result<Ids<'a>> {
-	unvalued(value);
+	let _named = appservice_state(value);
 
 	self.services
 		.appservice

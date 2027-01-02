@@ -30,6 +30,7 @@ use crate::{
 			Prepared, Staged,
 			meta::{Key as MetaKey, Meta},
 		},
+		obligations::key::{appservice, encode, tag},
 		short::ShortStateHash,
 	},
 };
@@ -295,4 +296,30 @@ fn handles(
 
 			Ok(own)
 		})
+}
+
+/// Asserts that an event's outstanding appservice record names `version`, or no
+/// state for `None`.
+///
+/// An absent or unreadable record fails as one holding another value does;
+/// `claim` tells what the case shows.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn assert_appservice_state(
+	services: &Services,
+	event_id: &EventId,
+	version: Option<ShortStateHash>,
+	claim: &str,
+) {
+	let id = services
+		.timeline
+		.get_pdu_id(event_id)
+		.await
+		.expect("the event is in the timeline");
+
+	let record = services.db["roomeffectpdu_obligation"]
+		.get(&encode(&id, tag::APPSERVICE))
+		.await
+		.ok();
+
+	assert_eq!(record.as_deref(), Some(appservice(version).as_slice()), "{claim}");
 }

@@ -42,6 +42,12 @@ pub type Parked = SmallVec<[u8; PARKED_INLINE]>;
 /// left out of a record naming none.
 pub type FederationValue = ArrayVec<u8, FEDERATION_LEN>;
 
+/// An appservice record's value: the room state it names.
+///
+/// The state is its handle, eight bytes big-endian; a record naming none is
+/// empty.
+pub type AppserviceValue = ArrayVec<u8, STATE_LEN>;
+
 type PduIdBytes = ArrayVec<u8, PDU_ID_MAX>;
 
 /// One room's records for one effect, the run of keys sharing a prefix.
@@ -73,8 +79,6 @@ pub enum Effect {
 
 	/// Queues the event for the appservices it concerns, as the registry, the
 	/// room's aliases and its membership are when the record runs.
-	///
-	/// The record's value is empty.
 	Appservice,
 
 	/// Under the room's state lock, records the standing replies of an event
@@ -140,7 +144,8 @@ const SHORTROOMID_LEN: usize = size_of::<ShortRoomId>();
 const PREFIX_LEN: usize = SHORTROOMID_LEN + 1;
 const PDU_ID_MAX: usize = 24;
 const KEY_MAX: usize = PDU_ID_MAX + 1;
-const FEDERATION_LEN: usize = 1 + size_of::<ShortStateHash>();
+const STATE_LEN: usize = size_of::<ShortStateHash>();
+const FEDERATION_LEN: usize = 1 + STATE_LEN;
 
 /// The width in bytes of a parked record's value head.
 ///
@@ -356,7 +361,7 @@ impl From<Audience> for u8 {
 #[must_use]
 pub fn federation(audience: Audience, version: Option<ShortStateHash>) -> FederationValue {
 	once(audience.into())
-		.chain(version.into_iter().flat_map(u64::to_be_bytes))
+		.chain(state_bytes(version))
 		.collect()
 }
 
@@ -376,10 +381,7 @@ pub fn audience(value: &[u8]) -> (Audience, Option<ShortStateHash>) {
 		.expect("a federation value leads with its audience");
 
 	let audience = Audience::try_from(audience).expect("a federation value names an audience");
-	let version = version
-		.is_empty()
-		.is_false()
-		.then(|| u64_from_bytes(version).expect("a federation value is one byte, or nine"));
+	let version = named_state(version, "a federation value is one byte, or nine");
 
 	(audience, version)
 }
@@ -396,15 +398,37 @@ impl TryFrom<u8> for Audience {
 	}
 }
 
-/// Checks an appservice record's value, which holds nothing.
+/// The value of an appservice record naming the room state `version`, which
+/// [`appservice_state`] reads back: its handle, or nothing.
+///
+/// With no state, as in a room that has none, the value is empty, as it is in a
+/// record staged before records named their state.
+#[must_use]
+pub fn appservice(version: Option<ShortStateHash>) -> AppserviceValue {
+	state_bytes(version).collect()
+}
+
+/// The room state an appservice record's value names, if any.
 ///
 /// The value is the record's own, a parked record's head already stripped.
 ///
 /// # Panics
 ///
-/// On a value holding anything.
-pub fn unvalued(value: &[u8]) {
-	assert!(value.is_empty(), "an appservice value is empty");
+/// If `value` is neither empty nor eight bytes long.
+#[must_use]
+pub fn appservice_state(value: &[u8]) -> Option<ShortStateHash> {
+	named_state(value, "an appservice value is empty, or eight bytes")
+}
+
+fn state_bytes(version: Option<ShortStateHash>) -> impl Iterator<Item = u8> {
+	version.into_iter().flat_map(u64::to_be_bytes)
+}
+
+fn named_state(bytes: &[u8], widths: &str) -> Option<ShortStateHash> {
+	bytes
+		.is_empty()
+		.is_false()
+		.then(|| u64_from_bytes(bytes).expect(widths))
 }
 
 /// The value of a parked record.

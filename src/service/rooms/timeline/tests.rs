@@ -55,6 +55,7 @@ use crate::{
 	transaction_ids::{ClientTxn, RoomScope, RoomTxn},
 };
 
+mod appservice;
 mod at_write;
 mod backfill;
 mod federation;

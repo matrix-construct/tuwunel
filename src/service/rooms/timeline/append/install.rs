@@ -312,6 +312,21 @@ pub(super) fn replaces_room_state(&self) -> bool {
 	}
 }
 
+/// Whether the install leaves the room's state at a version it names.
+///
+/// A local event and a remote join always name it, whether they move the room's
+/// state or keep it, as does an accepted federated event prepared with the
+/// room's next state. One prepared without it and a bare event leave the room's
+/// pointer as it is and name nothing.
+#[implement(Install, generics = "<'a>", params = "<'a>")]
+pub(super) fn names_state(&self) -> bool {
+	match self {
+		| Self::Bare => false,
+		| Self::Local(_) | Self::Join(_) => true,
+		| Self::Incoming(state) => state.after.is_some(),
+	}
+}
+
 /// Yields the users the install's replay makes leave the room or bans.
 ///
 /// Only an accepted federated event's install and a remote join's replay

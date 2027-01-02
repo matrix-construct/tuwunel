@@ -10,7 +10,7 @@ mod member;
 use std::iter::once;
 
 use ruma::{
-	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, UserId,
+	CanonicalJsonObject, CanonicalJsonValue, EventId, OwnedEventId, RoomId, UserId,
 	events::{
 		StateEventType, TimelineEventType, receipt::ReceiptThread, relation::RelationType,
 		room::member::MembershipState,
@@ -21,7 +21,7 @@ use tuwunel_core::{
 	config::Push,
 	debug_warn, err, error, implement,
 	utils::{
-		OptionExt,
+		BoolExt, OptionExt,
 		result::{LogErr, NotFound},
 	},
 };
@@ -210,7 +210,7 @@ pub(super) struct Placement<'a> {
 	pub(super) audience: Option<Audience>,
 
 	/// The room's state once the write commits, which the event's federation
-	/// record names.
+	/// and appservice records name.
 	pub(super) version: Option<ShortStateHash>,
 }
 
@@ -274,8 +274,8 @@ where
 /// records of the search work of a message or a topic and of the appservice
 /// handoff of an event a registration may receive. That search and appservice
 /// work runs after the event's count retires. The room's state pointer stays as
-/// it is. A failed read of the old extremities returns its error with none of
-/// that transaction written.
+/// it is. A failed read of the old extremities or of that pointer returns its
+/// error with none of that transaction written.
 ///
 /// A member event's transition is prepared before the transaction; a failed
 /// preparation skips only the transition, and its error is returned after the
@@ -378,8 +378,9 @@ where
 /// event exists, including when a later timeline effect returns an error. A
 /// redaction letting its target root a thread adopts the target's replies once
 /// its count retires, or leaves that to the runner when an effect fails. A
-/// refused install returns its error before the event's count, with none of the
-/// write committed.
+/// refused install, or a failed read of the room's state for an install that
+/// names none, returns its error before the event's count, with none of the write
+/// committed.
 #[implement(super::Service)]
 // Box the append future to prevent caller stack overflow in debug builds.
 #[boxed(debug)]
@@ -429,7 +430,9 @@ where
 
 	let replaced = install.replaces_room_state();
 
-	// Before the insert lock, so no other append waits on these reads.
+	// Before the insert lock, so no other append waits on these reads. The pointer's
+	// error refuses the event, so it comes before a remote member's stub is created.
+	let unnamed = self.unnamed_state(room_id, &install).await?;
 	let member = self
 		.prepare_member(pdu, replaced_join, install.view())
 		.await;
@@ -532,7 +535,7 @@ where
 		json: &pdu_json,
 		client_txn,
 		audience,
-		version: installed.state,
+		version: installed.state.or(unnamed),
 	};
 
 	let (txn, staging) = self.append_txn(txn, placement, staging);
@@ -645,6 +648,28 @@ async fn read_replaced(
 	let replaced_join = self.replaced_join(pdu, prev_state.as_ref()).await;
 
 	(pdu_json, replaced_join)
+}
+
+/// Reads the room's state for an install that names none, for the event's
+/// records to name.
+///
+/// Such an install leaves the room's pointer as it is, and the caller's state
+/// lock holds it still until the event's write, so the state read is the one the
+/// event leaves. `None` means that the install names its own, or that the room
+/// has no state.
+#[implement(super::Service)]
+pub(super) async fn unnamed_state(
+	&self,
+	room_id: &RoomId,
+	install: &Install<'_>,
+) -> Result<Option<ShortStateHash>> {
+	install
+		.names_state()
+		.is_false()
+		.then_async(|| self.services.manifold.pointer(room_id))
+		.await
+		.transpose()
+		.map(Option::flatten)
 }
 
 #[implement(super::Service)]
@@ -1063,7 +1088,7 @@ fn stage_records<'a>(
 ) -> (Txn, Staging<'a>) {
 	let staging = stage_search(&mut txn, pdu_id, pdu, staging);
 	let staging = stage_federation(&mut txn, pdu_id, audience, version, staging);
-	let staging = stage_appservice(&mut txn, pdu_id, receiving, staging);
+	let staging = stage_appservice(&mut txn, pdu_id, receiving, version, staging);
 
 	(txn, staging)
 }
@@ -1106,16 +1131,17 @@ fn stage_federation<'a>(
 /// Stages the appservice record of an event a registration may receive,
 /// local or sent by a peer.
 ///
-/// The runner reads which registrations the event concerns once the record's
-/// count retires.
+/// The record names the room's state the event leaves, and the runner reads
+/// which registrations the event concerns once the record's count retires.
 fn stage_appservice<'a>(
 	txn: &mut Txn,
 	pdu_id: &RawPduId,
 	receiving: bool,
+	version: Option<ShortStateHash>,
 	mut staging: Staging<'a>,
 ) -> Staging<'a> {
 	if receiving {
-		staging.stage(txn, pdu_id, Effect::Appservice, &[]);
+		staging.stage_appservice(txn, pdu_id, version);
 	}
 
 	staging

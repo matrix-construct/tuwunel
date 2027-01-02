@@ -31,8 +31,8 @@ use tuwunel_matrix::pdu::{PduBuilder, PduCount, PduId, RawPduId};
 
 use self::worker::WAIT;
 use super::key::{
-	Audience, Effect, Key, Lane, adoption_gate, audience, decode, encode, federation, gate, lane,
-	park, tag, unpark, unvalued,
+	Audience, Effect, Key, Lane, adoption_gate, appservice, appservice_state, audience, decode,
+	encode, federation, gate, lane, park, tag, unpark,
 };
 use crate::{
 	Services,
@@ -203,7 +203,7 @@ fn value_bytes() {
 	assert_eq!(audience(&[1]), (Audience::RoomAndTarget, None));
 	assert_eq!(unpark(&park(2, 1, &[1])), (2, 1, [1].as_slice()), "parked behind a head");
 
-	unvalued(&[]);
+	assert_eq!(appservice_state(&[]), None, "an appservice value may name no state");
 	assert_eq!(unpark(&park(3, 1, &[])), (3, 1, [].as_slice()), "an appservice value, parked");
 }
 
@@ -217,6 +217,19 @@ fn federation_values_name_their_room_state() {
 	assert_eq!(unnamed.as_slice(), [0], "the audience alone");
 	assert_eq!(audience(&named), (Audience::RoomAndTarget, Some(version)), "read back");
 	assert_eq!(audience(&unnamed), (Audience::Room, None));
+	assert!(!park(1, 1, &named).spilled(), "parked inline");
+}
+
+#[test]
+fn appservice_values_name_their_room_state() {
+	let version = 0x0102_0304_0506_0708;
+	let named = appservice(Some(version));
+	let unnamed = appservice(None);
+
+	assert_eq!(named.as_slice(), [1, 2, 3, 4, 5, 6, 7, 8], "the state alone");
+	assert!(unnamed.is_empty(), "nothing without a state");
+	assert_eq!(appservice_state(&named), Some(version), "read back");
+	assert_eq!(appservice_state(&unnamed), None);
 	assert!(!park(1, 1, &named).spilled(), "parked inline");
 }
 
@@ -251,8 +264,10 @@ fn wide_audience_panics() {
 }
 
 #[test]
-#[should_panic(expected = "an appservice value is empty")]
-fn full_appservice_value_panics() { unvalued(&[0]); }
+#[should_panic(expected = "an appservice value is empty, or eight bytes")]
+fn narrow_appservice_value_panics() {
+	assert_eq!(appservice_state(&[0; 3]), None, "never decodes");
+}
 
 #[test]
 #[should_panic(expected = "an adopt-replies value is eight bytes")]

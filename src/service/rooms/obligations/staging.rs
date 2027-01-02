@@ -10,7 +10,7 @@ use tuwunel_matrix::pdu::RawPduId;
 
 use super::{
 	Effect, Service,
-	key::{Audience, Key, adoption, encode, federation},
+	key::{Audience, Key, adoption, appservice, encode, federation},
 };
 use crate::{globals::Permit, rooms::short::ShortStateHash};
 
@@ -135,6 +135,21 @@ pub fn stage_federation(
 	version: Option<ShortStateHash>,
 ) {
 	self.stage(txn, pdu_id, Effect::Federation, &federation(audience, version));
+}
+
+/// Stages an appservice record handing the event at `pdu_id` to the
+/// appservices it concerns.
+///
+/// The record names the room's state the event leaves, `version`, not the
+/// appservices, which the runner reads when it runs the record.
+#[implement(Staging, generics = "<'a>", params = "<'a>")]
+pub fn stage_appservice(
+	&mut self,
+	txn: &mut Txn,
+	pdu_id: &RawPduId,
+	version: Option<ShortStateHash>,
+) {
+	self.stage(txn, pdu_id, Effect::Appservice, &appservice(version));
 }
 
 /// Stages a record adopting the standing replies of the root at `pdu_id`,

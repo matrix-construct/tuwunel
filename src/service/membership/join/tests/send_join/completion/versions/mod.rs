@@ -15,8 +15,8 @@ use crate::{
 	Services,
 	rooms::{short::ShortStateHash, state::event_row::State as EventState},
 	test_utils::{
-		alice, alice_join, fixture, full_state, handle_map, manifold_rows, member_event,
-		public_room, signed, state_pointer, timeline_room, versions,
+		alice, alice_join, assert_appservice_state, fixture, full_state, handle_map,
+		manifold_rows, member_event, public_room, signed, state_pointer, timeline_room, versions,
 	},
 };
 
@@ -141,6 +141,40 @@ async fn a_rejoin_without_the_joiners_cell_replaces_no_state() -> Result {
 	let replaced = ["replaces_state", "prev_content", "prev_sender"].map(|key| &unsigned[key]);
 
 	assert_eq!(replaced, [&Value::Null; 3], "the join replaces the leave it does not follow");
+
+	Ok(())
+}
+
+/// A remote join's appservice record names the join's own state, not the one its
+/// response names.
+///
+/// The response leaves the joiner out, so the two states differ, and the room's
+/// state is the join's once its write commits.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn a_remote_join_names_the_state_it_leaves() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room_id = room_id!("!joined:localhost");
+	let room = public_room(services, room_id)?;
+	let join = alice_join(services, room_id, &room[0].0, &room[2].0)?;
+	let join_id = join.0.clone();
+	let response = room.map(|(_, event)| event);
+	let state = ingest_response(services, room_id, &[], &response).await?;
+	let EventState { before, after } = joined_states(services, room_id, &state, join).await?;
+
+	assert!(after > Some(before), "the join set no state of its own");
+	assert_eq!(state_pointer(services, room_id), after, "the room has another state");
+	assert_appservice_state(
+		services,
+		&join_id,
+		after,
+		"the join's record names another state than its own",
+	)
+	.await;
 
 	Ok(())
 }

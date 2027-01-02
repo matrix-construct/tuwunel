@@ -25,8 +25,8 @@ use crate::{
 		state::event_row::State as EventState,
 	},
 	test_utils::{
-		event_state, fixture, leaves, one_write, receive, state_pointer, state_row_counts,
-		with_field,
+		assert_appservice_state, event_state, fixture, leaves, one_write, receive, state_pointer,
+		state_row_counts, with_field,
 	},
 };
 
@@ -97,6 +97,58 @@ async fn a_resolved_event_records_only_its_own_state() -> Result {
 
 	assert_eq!(kept, pointer, "the older change moved the room's state");
 	assert_eq!(row, states(before, None), "the older change with a state it did not set");
+
+	Ok(())
+}
+
+/// An accepted event's appservice record names the room's state once its write
+/// commits, whether or not the event moves it.
+///
+/// A message moves no state. The older of two changes of the join rules loses to
+/// the newer, so the room's state is neither the one before the event nor the one
+/// the event would set.
+#[tokio::test]
+#[tracing::instrument(level = "debug")]
+async fn an_accepted_events_record_names_the_rooms_state() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let room = room_id!("!named:remote.example");
+	let open = open_room(services, room).await?;
+	let sent = message(room, bob(), &open.public, &open.auth.each_ref(), (4, 4));
+	let sent = open.signed(sent)?;
+	let invite = open.rules("invite", &open.public, (4, 10))?;
+	let knock = open.rules("knock", &open.public, (4, 5))?;
+	let (sent_id, knock_id) = (sent.0.clone(), knock.0.clone());
+
+	receive(services, remote(), room, sent).await?;
+
+	let before = state_pointer(services, room);
+
+	assert!(before.is_some(), "the room has no state");
+	assert_appservice_state(
+		services,
+		&sent_id,
+		before,
+		"the message's record names another state than the room's",
+	)
+	.await;
+
+	receive(services, remote(), room, invite).await?;
+
+	let (row, pointer) = received(services, room, PLACED, knock).await?;
+
+	assert!(pointer > before, "the newer change kept the room's state");
+	assert_eq!(row, states(before, None), "the older change set the room's state");
+	assert_appservice_state(
+		services,
+		&knock_id,
+		pointer,
+		"the older change's record names another state than the room's",
+	)
+	.await;
 
 	Ok(())
 }
