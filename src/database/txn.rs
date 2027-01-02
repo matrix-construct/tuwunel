@@ -17,7 +17,7 @@ use std::{
 	sync::Arc,
 };
 
-use rocksdb::WriteBatch;
+use rocksdb::{WriteBatch, WriteOptions};
 use serde::Serialize;
 use tuwunel_core::{Error, Result, error, implement, utils::BoolExt};
 
@@ -438,6 +438,37 @@ pub fn execute(self) {
 	}
 
 	self.commit();
+}
+
+/// Commits the batch atomically, syncing the WAL to disk before the batch is
+/// visible.
+///
+/// Unlike [`Txn::execute`], the batch is durable against power loss before any
+/// reader or watcher sees it, even while corked. An empty transaction returns
+/// without touching the engine.
+///
+/// # Panics
+///
+/// Panics when RocksDB rejects the batch write or fails to sync it. Nothing of
+/// the batch is visible then, unlike after a failed sync in
+/// [`Txn::try_execute`], but a batch whose sync failed may still be in the WAL
+/// and come back at the next open.
+#[implement(Txn)]
+#[tracing::instrument(level = "trace", skip_all)]
+pub fn execute_sync(mut self) {
+	if self.is_empty() {
+		return;
+	}
+
+	let mut options = WriteOptions::default();
+	options.set_sync(true);
+
+	self.batch
+		.write(&self.engine.db, &options)
+		.or_else(or_else)
+		.expect("database transaction execute error");
+
+	self.notify();
 }
 
 /// Commits an atomic batch and explicitly synchronizes the WAL to disk.

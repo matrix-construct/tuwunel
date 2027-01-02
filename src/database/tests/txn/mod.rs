@@ -52,6 +52,30 @@ async fn fallible_transaction_barriers() -> Result {
 }
 
 #[tokio::test]
+async fn a_synced_transaction_syncs_its_own_write_while_corked() -> Result {
+	let db = open_database("txn-execute-sync").await?;
+	let map = db.get("alias_roomid")?;
+	let _cork = db.cork();
+	let wal = |counts: &str| {
+		db.engine
+			.db_property("rocksdb.dbstats")
+			.map(|stats| stats.contains(counts))
+	};
+
+	Txn::insert(map, [(b"a", b"1")]).execute();
+	assert!(wal("Cumulative WAL: 1 writes, 0 syncs")?, "a plain transaction is not synced");
+
+	Txn::insert(map, [(b"b", b"2")]).execute_sync();
+	assert!(wal("Cumulative WAL: 2 writes, 1 syncs")?, "a synced one is");
+	assert_eq!(map.get(b"b").await?.as_ref(), b"2");
+
+	Txn::new(&db.engine).execute_sync();
+	assert!(wal("Cumulative WAL: 2 writes, 1 syncs")?, "an empty one writes nothing");
+
+	Ok(())
+}
+
+#[tokio::test]
 async fn remove_deletes_each_key_given() -> Result {
 	let db = open_database("txn-remove").await?;
 	let map = db.get("alias_roomid")?;

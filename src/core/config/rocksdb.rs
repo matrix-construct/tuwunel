@@ -11,9 +11,9 @@ use crate::utils::bytes::deserialize_bytesize_usize;
 /// RocksDB storage engine
 ///
 /// Tunes the RocksDB engine behind the database at `database_path`. Every
-/// key is read when the database opens, so changes need a restart. The
-/// defaults assume SSD or NVMe storage, and most keys only trade memory,
-/// threads or log volume for speed or diagnostics.
+/// key but `fsync_local_events` is read when the database opens, so changes
+/// need a restart. The defaults assume SSD or NVMe storage, and most keys
+/// only trade memory, threads or log volume for speed or diagnostics.
 ///
 /// The recovery keys are different: `recovery_mode` 2 or 3 and `repair`
 /// can discard data, so back up `database_path` first and revert them once
@@ -344,6 +344,32 @@ pub struct Rocksdb {
 	/// legacy: rocksdb_allow_fallocate
 	#[serde(default = "true_fn")]
 	pub allow_fallocate: bool,
+
+	/// Writes every event a local user sends to the disk before the server
+	/// answers the request.
+	///
+	/// By default the answer waits only until the operating system holds the
+	/// event. The event survives a crash of the server, but a power loss or a
+	/// kernel crash can lose up to about the last 35 seconds of events with
+	/// Linux's default writeback settings, and clients do not send an answered
+	/// event again. Set this to true to fsync RocksDB's write-ahead log for each
+	/// of those events first. An event whose fsync fails is answered with an
+	/// error and not shown, but it can appear after a restart, next to the copy
+	/// a retry has sent.
+	///
+	/// Each event then takes one fsync longer to send, usually a few
+	/// milliseconds on an SSD and more on a spinning disk. Events sent at the
+	/// same moment wait for each other's fsync, so the disk also limits how
+	/// many events a second all users together can send.
+	///
+	/// Only room events are covered: other writes, and events of other servers'
+	/// users, reach the disk with the next local event or when the operating
+	/// system writes them back. The disk has to honor cache flushes for this to
+	/// help.
+	///
+	/// reloadable: yes
+	#[serde(default)]
+	pub fsync_local_events: bool,
 }
 
 impl Default for Rocksdb {
@@ -376,6 +402,7 @@ impl Default for Rocksdb {
 			stats_level: default_stats_level(),
 			never_drop_columns: Default::default(),
 			allow_fallocate: true_fn(),
+			fsync_local_events: Default::default(),
 		}
 	}
 }

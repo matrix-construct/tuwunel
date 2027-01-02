@@ -105,6 +105,20 @@ For sync write latency, in order of preference: a separate SLOG vdev, then
 crash may discard the WAL tail; Tuwunel recovers cleanly from this via
 `rocksdb_recovery_mode=1`, the default).
 
+### Power loss
+
+By default Tuwunel answers a send as soon as the operating system holds the
+event. The event then survives a crash of Tuwunel, but not a power loss, a
+kernel crash or a hard stop of a virtual machine. Those can lose up to about
+the last 35 seconds of events with Linux's default writeback settings, and
+clients do not send an answered event again.
+
+Set `rocksdb.fsync_local_events = true` in `tuwunel.toml` to write each event
+your users send to the disk before it is answered. Sending then takes one fsync
+longer, and events sent at the same moment wait for each other's fsync. On a
+disk whose fsync takes 10 ms, all users together can send about 100 events a
+second.
+
 ### Files in database
 
 Do not touch any of the files in the database directory. The `.log` files in

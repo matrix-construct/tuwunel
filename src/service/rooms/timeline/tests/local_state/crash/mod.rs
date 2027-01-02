@@ -77,6 +77,25 @@ async fn a_send_is_durable_when_it_returns() -> Result {
 	}
 }
 
+/// With `rocksdb.fsync_local_events`, a local state event is out of the
+/// process before anything hears of it.
+///
+/// The same crash leaves the room unchanged by default.
+#[tokio::test]
+async fn a_synced_event_outlives_a_crash_at_its_write() -> Result {
+	let synced = |_| Figment::new().merge(("rocksdb.fsync_local_events", true));
+	let Some((phase, fixture)) = phased_fixture(2, synced).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+
+	match phase {
+		| 0 => crash_sending(services, Crash::Before).await,
+		| _ => matched(services, twin()).await,
+	}
+}
+
 /// Builds the rooms, sends the twin its topic, then ends the process at the
 /// crashed room's topic's write.
 ///
