@@ -166,14 +166,20 @@ fn count_takes_each_row_in_its_own_map() -> Result {
 	let state: [(TypeStateKey, ShortEventId); 2] =
 		[(("m.room.create".into(), "".into()), 1), (("m.room.name".into(), "".into()), 8)];
 
-	let bytes = current_rows(room_id, 14, &state)
+	let cells = || {
+		state
+			.iter()
+			.map(|(cell, event)| (cell, Some(*event)))
+	};
+
+	let bytes = current_rows(room_id, 14, cells())
 		.map(|current| current_size(&current))
 		.sum();
 
 	let current = Total { rows: 3, bytes };
 
 	assert_eq!(
-		count.with_current(current_rows(room_id, 14, &state)),
+		count.with_current(current_rows(room_id, 14, cells())),
 		Count { current, ..expected },
 		"a current state's rows add to the current total alone",
 	);
@@ -295,6 +301,7 @@ fn current_size(current: &Current) -> u64 {
 	match current {
 		| Current::Cell(Row { key, value }) | Current::Version(Row { key, value }) =>
 			bytes(key.len(), value.len()),
+		| Current::Removed(_) => 0,
 	}
 }
 

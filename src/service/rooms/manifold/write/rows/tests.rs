@@ -160,7 +160,11 @@ fn current_rows_name_the_version_then_each_cell() {
 	let state: [(TypeStateKey, ShortEventId); 2] =
 		[(("ta".into(), "a".into()), 3), (("t".into(), "".into()), 1)];
 
-	let rows: Vec<_> = current_rows(room_id, 77, &state)
+	let cells = state
+		.iter()
+		.map(|(cell, event)| (cell, Some(*event)));
+
+	let rows: Vec<_> = current_rows(room_id, 77, cells)
 		.map(current_row)
 		.collect();
 
@@ -173,7 +177,7 @@ fn current_rows_name_the_version_then_each_cell() {
 
 	assert_eq!(rows, expected, "the version row, then each cell keyed with no position");
 
-	let alone: Vec<_> = current_rows(room_id, 77, &[])
+	let alone: Vec<_> = current_rows(room_id, 77, [])
 		.map(current_row)
 		.collect();
 
@@ -184,9 +188,24 @@ fn current_row(current: Current) -> (&'static str, Vec<u8>, u64) {
 	let (kind, Row { key, value }) = match current {
 		| Current::Version(row) => ("version", row),
 		| Current::Cell(row) => ("cell", row),
+		| Current::Removed(key) => panic!("no cell is removed: {key:?}"),
 	};
 
 	(kind, key.to_vec(), u64::from_be_bytes(value))
+}
+
+#[test]
+fn current_rows_mark_removed_cells() {
+	let changes = [set("t", "aa", 2), unset("t", "a")];
+	let cells = changes.iter().map(|(cell, event)| (cell, *event));
+	let rows: Vec<_> = current_rows(room_id!("!r:x"), 77, cells).collect();
+	let [Current::Version(_), Current::Cell(held), Current::Removed(removed)] = rows.as_slice()
+	else {
+		panic!("a version row, the present cell and the removed one: {rows:?}");
+	};
+
+	assert_eq!(**removed, *b"!r:x\xFFt\xFFa", "the removed cell goes by its key");
+	assert_eq!(*held.key, *b"!r:x\xFFt\xFFaa", "the present cell is written");
 }
 
 #[tokio::test]

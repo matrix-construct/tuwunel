@@ -42,13 +42,14 @@ enum Shape {
 }
 
 #[tokio::test]
-async fn binds_its_four_maps() -> Result {
+async fn binds_each_map_by_its_name() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
 		return Ok(());
 	};
 
 	let db = &fixture.services.manifold.db;
-	let maps: [&Map; 4] = [
+	let maps: [&Map; 5] = [
+		&db.roomcell_shorteventid,
 		&db.roomcellposition_shorteventid,
 		&db.roomgroupcellposition_shorteventid,
 		&db.roomposition_changedcells,
@@ -57,16 +58,15 @@ async fn binds_its_four_maps() -> Result {
 
 	let names = maps.map(Map::name);
 
-	assert_eq!(
-		names,
-		[
-			"roomcellposition_shorteventid",
-			"roomgroupcellposition_shorteventid",
-			"roomposition_changedcells",
-			"shortstatehash_statemeta",
-		],
-		"each field binds the map it is named for",
-	);
+	let expected = [
+		"roomcell_shorteventid",
+		"roomcellposition_shorteventid",
+		"roomgroupcellposition_shorteventid",
+		"roomposition_changedcells",
+		"shortstatehash_statemeta",
+	];
+
+	assert_eq!(names, expected, "each field binds the map it is named for");
 
 	Ok(())
 }

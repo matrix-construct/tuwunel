@@ -206,9 +206,13 @@ fn counted_current(
 	cells: &Cells,
 ) -> Result<Estimate> {
 	let largest_state = estimate.largest_state.max(try_into(cells.len())?);
+	let present = cells
+		.iter()
+		.map(|(cell, event)| (cell, Some(*event)));
+
 	let rows = estimate
 		.rows
-		.with_current(current_rows(room_id, version, cells));
+		.with_current(current_rows(room_id, version, present));
 
 	Ok(Estimate { rows, largest_state, ..estimate })
 }

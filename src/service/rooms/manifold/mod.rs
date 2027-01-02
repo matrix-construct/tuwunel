@@ -4,8 +4,11 @@
 //! records only the cells it changes. The main map holds each cell's values
 //! along a room's chain of versions and the side map those of versions that
 //! branch from it; the index map holds the cells each version changed, and the
-//! meta map where each state hash sits among them.
+//! meta map where each state hash sits among them. A fifth map holds each room's
+//! current state: one row per present cell, and one naming the chain version they
+//! are the state of.
 
+mod current;
 pub mod index;
 pub mod key;
 pub mod meta;
@@ -32,9 +35,9 @@ pub use self::{
 use crate::test_utils::Fault;
 use crate::{Args, service::make_name, services::OnceServices};
 
-/// Holds room state as versioned cells over four maps.
+/// Holds room state as versioned cells over five maps.
 ///
-/// Building the service binds the four column families by name.
+/// Building the service binds the five column families by name.
 pub struct Service {
 	db: Data,
 	services: Arc<OnceServices>,
@@ -58,6 +61,7 @@ pub struct Service {
 }
 
 struct Data {
+	roomcell_shorteventid: Arc<Map>,
 	roomcellposition_shorteventid: Arc<Map>,
 	roomgroupcellposition_shorteventid: Arc<Map>,
 	roomposition_changedcells: Arc<Map>,
@@ -67,6 +71,7 @@ struct Data {
 impl crate::Service for Service {
 	fn build(args: &Args<'_>) -> Result<Arc<Self>> {
 		let db = Data {
+			roomcell_shorteventid: args.db["roomcell_shorteventid"].clone(),
 			roomcellposition_shorteventid: args.db["roomcellposition_shorteventid"].clone(),
 			roomgroupcellposition_shorteventid: args.db["roomgroupcellposition_shorteventid"]
 				.clone(),

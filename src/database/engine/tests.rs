@@ -154,8 +154,9 @@ fn shards_keep_their_minimum_size() {
 
 #[test]
 fn manifold_maps_share_main_pool() {
-	const MANIFOLD: [&str; 4] = [
+	const MANIFOLD: [&str; 5] = [
 		"roomcellposition_shorteventid",
+		"roomcell_shorteventid",
 		"roomgroupcellposition_shorteventid",
 		"roomposition_changedcells",
 		"shortstatehash_statemeta",

@@ -205,6 +205,7 @@ where
 		.into_iter()
 		.fold(self.current, |total, row| match row {
 			| Current::Cell(row) | Current::Version(row) => total.add(&row),
+			| Current::Removed(_) => total,
 		});
 }
 

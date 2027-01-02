@@ -9,6 +9,7 @@ mod rows;
 mod side;
 mod stage;
 
+pub(super) use self::rows::{inserted, removed};
 pub use self::{
 	before::{Before, Derived, Prev},
 	chain::{Chained, Prepared},

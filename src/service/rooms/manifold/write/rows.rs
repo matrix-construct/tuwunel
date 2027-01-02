@@ -2,7 +2,8 @@
 //! serialized, and the rows of a room's current state.
 //!
 //! [`version_rows`] builds every row of a version and [`current_rows`] every
-//! row of a current state, so each is written the same way whoever writes it.
+//! row that brings a current state to a version, so each is written the same way
+//! whoever writes it.
 
 #[cfg(test)]
 mod tests;
@@ -73,16 +74,19 @@ pub struct Row<Value> {
 	pub value: Value,
 }
 
-/// A row of a room's current state, its key and value serialized.
+/// A row of a room's current state to write or delete, serialized.
 ///
-/// Both kinds share the current state's map.
+/// Every kind shares the current state's map.
 #[derive(Debug)]
 pub enum Current {
 	/// A present cell's event.
 	Cell(Row<[u8; 8]>),
 
-	/// The room's current version handle.
+	/// The handle of the version the room's current cells are the state of.
 	Version(Row<[u8; 8]>),
+
+	/// The key of a cell to delete, which the version leaves absent.
+	Removed(KeyBuf),
 }
 
 /// Yields every row a version writes: its cells, its index row on the chain,
@@ -109,22 +113,24 @@ pub fn version_rows<'a>(
 		.chain(once(()).filter_map(move |()| tail_row(at)))
 }
 
-/// Yields every row of a room's current state: its version row, then one row
-/// per present cell.
+/// Yields the rows that bring a room's current state to a version: its version
+/// row, then one per cell given.
 ///
-/// Cells follow in the order given.
-pub fn current_rows<'a, State>(
+/// A room with no current state needs every present cell of the version, and one
+/// at the version's parent only the cells that changed. A cell without an event
+/// is absent, and its row goes. Cells follow in the order given.
+pub fn current_rows<'a, Cells>(
 	room_id: &'a RoomId,
 	version: ShortStateHash,
-	state: State,
+	cells: Cells,
 ) -> impl Iterator<Item = Current> + Send + 'a
 where
-	State: IntoIterator<Item = &'a (TypeStateKey, ShortEventId)>,
-	State::IntoIter: Send + 'a,
+	Cells: IntoIterator<Item = (&'a TypeStateKey, Option<ShortEventId>)>,
+	Cells::IntoIter: Send + 'a,
 {
-	let cells = state
+	let cells = cells
 		.into_iter()
-		.map(move |(cell, event)| current_cell_row(room_id, cell, *event));
+		.map(move |(cell, event)| current_cell_row(room_id, cell, event));
 
 	once_with(move || current_version_row(room_id, version)).chain(cells)
 }
@@ -157,11 +163,26 @@ pub fn stage_put(&self, txn: Txn, put: Put) -> Txn {
 	}
 }
 
-fn inserted<Value>(mut txn: Txn, map: &Map, Row { key, value }: Row<Value>) -> Txn
+/// Adds a row to a write.
+///
+/// A later row under the same key in the write replaces it.
+pub(in crate::rooms::manifold) fn inserted<Value>(
+	mut txn: Txn,
+	map: &Map,
+	Row { key, value }: Row<Value>,
+) -> Txn
 where
 	Value: AsRef<[u8]>,
 {
 	txn.insert_raw(map, key, value);
+	txn
+}
+
+/// Adds the delete of a key to a write, whether or not a row is there.
+///
+/// A later row under the same key in the write stands.
+pub(in crate::rooms::manifold) fn removed(mut txn: Txn, map: &Map, key: impl AsRef<[u8]>) -> Txn {
+	txn.del_raw(map, key);
 	txn
 }
 
@@ -242,10 +263,13 @@ fn current_version_row(room_id: &RoomId, version: ShortStateHash) -> Current {
 fn current_cell_row(
 	room_id: &RoomId,
 	(kind, state_key): &TypeStateKey,
-	event: ShortEventId,
+	event: Option<ShortEventId>,
 ) -> Current {
 	let kind = kind.to_cow_str();
 	let key = key_buf::<CurrentKey<'_>>((room_id, &kind, state_key));
 
-	Current::Cell(Row { key, value: event.to_be_bytes() })
+	match event {
+		| Some(event) => Current::Cell(Row { key, value: event.to_be_bytes() }),
+		| None => Current::Removed(key),
+	}
 }

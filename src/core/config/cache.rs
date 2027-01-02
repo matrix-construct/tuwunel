@@ -122,10 +122,11 @@ pub struct Cache {
 	pub eventid_backoff_capacity: u32,
 
 	/// Entry count that sizes the RocksDB block cache pool shared by the
-	/// `roomcellposition_shorteventid`, `roomgroupcellposition_shorteventid`,
-	/// `roomposition_changedcells` and `shortstatehash_statemeta` column
-	/// families: each room's state by version, the cells each version
-	/// changed, and each version's metadata.
+	/// `roomcellposition_shorteventid`, `roomcell_shorteventid`,
+	/// `roomgroupcellposition_shorteventid`, `roomposition_changedcells` and
+	/// `shortstatehash_statemeta` column families: each room's state by
+	/// version, each room's current state, the cells each version changed,
+	/// and each version's metadata.
 	///
 	/// The pool's capacity is in bytes, not entries: it is this count times an
 	/// internal estimate of one entry's key and value size, multiplied by

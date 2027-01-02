@@ -392,9 +392,17 @@ pub(super) static MAPS: &[Descriptor] = &[
 	},
 	Descriptor {
 		name: "roomcellposition_shorteventid",
-		cache_disp: CacheDisp::Unique, // the manifold's pool, declared before its three members
+		cache_disp: CacheDisp::Unique, // the manifold's pool, declared before its four members
 		key_size_hint: Some(76),
 		val_size_hint: Some(8),
+		access_pattern: AccessPattern::FromScan,
+		delta_encoding: true,
+		pin_top_index: true,
+		..descriptor::RANDOM
+	},
+	Descriptor {
+		name: "roomcell_shorteventid",
+		cache_disp: CacheDisp::SharedWith("roomcellposition_shorteventid"), // declared after its pool's main
 		access_pattern: AccessPattern::FromScan,
 		delta_encoding: true,
 		pin_top_index: true,

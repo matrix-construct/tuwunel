@@ -96,12 +96,14 @@ async fn database_statistics_are_kept_outside_the_maps() -> Result {
 fn descriptor_switches_default_off() {
 	const DELTA_ENCODED: &[&str] = &[
 		"roomcellposition_shorteventid",
+		"roomcell_shorteventid",
 		"roomgroupcellposition_shorteventid",
 		"roomposition_changedcells",
 	];
 
 	const TOP_PINNED: &[&str] = &[
 		"roomcellposition_shorteventid",
+		"roomcell_shorteventid",
 		"roomgroupcellposition_shorteventid",
 		"roomposition_changedcells",
 		"shortstatehash_statemeta",
@@ -169,8 +171,9 @@ fn table_section<'a>(options: &'a str, name: &str) -> &'a str {
 
 #[tokio::test]
 async fn state_capacity_sizes_the_manifold_pool() -> Result {
-	const MANIFOLD: [&str; 4] = [
+	const MANIFOLD: [&str; 5] = [
 		"roomcellposition_shorteventid",
+		"roomcell_shorteventid",
 		"roomgroupcellposition_shorteventid",
 		"roomposition_changedcells",
 		"shortstatehash_statemeta",
