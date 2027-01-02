@@ -98,6 +98,7 @@ pub(crate) use self::{
 	},
 	held::{Moves, Oldest, held_through_write},
 	manifold_room::{manifold_cells, manifold_fixture, manifold_room, manifold_state},
+	park::Park,
 	pusher::{badges, http_pusher, put_pusher, queue_prefix},
 	reopen::{open_server, readonly_server},
 	room_state::{

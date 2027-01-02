@@ -14,7 +14,7 @@ use tuwunel_database::Interfix;
 use super::{META, Picks, Record, Workload, nth, succeeded};
 use crate::rooms::{
 	manifold::{
-		key::key_buf,
+		key::{encoded_cmp, key_buf},
 		meta::{Kind, TailKey, decode_tail},
 		tests::{
 			oracle::{Oracle, STATE_KEYS, TYPES},
@@ -30,8 +30,8 @@ const EVENT_ROWS: &str = "shorteventid_shortstatehash";
 ///
 /// Every version resolves and reads its full state, the versions minted after
 /// `last` and one drawn from those before read every type and cell, one drawn
-/// pair's deltas match, the pointer moved from `tail` only if a chain version
-/// was staged, and every record holds.
+/// pair's deltas match, and every record holds. The pointer moved from `tail` only
+/// if a chain version was staged, and the room's current state is its version.
 #[implement(Workload, generics = "<'a>", params = "<'a>")]
 pub(super) async fn checked(&self, tail: u64, last: u64, Picks { other, from, to }: Picks) {
 	let oracle = &self.oracle;
@@ -56,6 +56,7 @@ pub(super) async fn checked(&self, tail: u64, last: u64, Picks { other, from, to
 		.await;
 
 	self.pointer_matches_step(tail, last).await;
+	self.current_matches().await;
 
 	for record in &self.records {
 		self.record_holds(record).await;
@@ -183,6 +184,37 @@ pub(super) async fn first_checked(&self) {
 	self.cells_match(first).await;
 
 	assert_eq!(self.pointer().await, first, "{at}: the pointer names the first version");
+
+	self.current_matches().await;
+}
+
+/// Checks that the room's current state names the pointer's version and holds its
+/// cells.
+///
+/// The cells are compared in a version's order, which the current state's keys do
+/// not keep.
+#[implement(Workload, generics = "<'a>", params = "<'a>")]
+#[tracing::instrument(level = "trace", skip_all)]
+async fn current_matches(&self) {
+	let at = self.at;
+	let pointer = self.pointer().await;
+	let current = self
+		.services
+		.manifold
+		.current_full(self.oracle.room_id())
+		.await;
+
+	let (version, cells) = succeeded(current, format_args!("{at}: the current state's read"))
+		.expect("a room with a pointer has current state");
+
+	let cells: Result<Vec<_>> = cells.try_collect().await;
+	let cells = succeeded(cells, format_args!("{at}: the current state's cells"))
+		.into_iter()
+		.sorted_by(|(a, _), (b, _)| encoded_cmp(a, b))
+		.collect_vec();
+
+	assert_eq!(version, pointer, "{at}: the current state is the pointer's version");
+	assert_eq!(cells, self.oracle.full(pointer), "{at}: the current state at {pointer}");
 }
 
 /// Checks that an event's row records both its states.

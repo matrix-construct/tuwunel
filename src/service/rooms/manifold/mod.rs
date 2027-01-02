@@ -32,7 +32,7 @@ pub use self::{
 	},
 };
 #[cfg(test)]
-use crate::test_utils::Fault;
+use crate::test_utils::{Fault, Park};
 use crate::{Args, service::make_name, services::OnceServices};
 
 /// Holds room state as versioned cells over five maps.
@@ -41,6 +41,11 @@ use crate::{Args, service::make_name, services::OnceServices};
 pub struct Service {
 	db: Data,
 	services: Arc<OnceServices>,
+
+	/// Stops a full read of a room's current state between its version row and its
+	/// first cell.
+	#[cfg(test)]
+	pub(crate) current_park: Park,
 
 	/// Fails the meta reads that resolve a handle or find whose version it is.
 	#[cfg(test)]
@@ -82,6 +87,8 @@ impl crate::Service for Service {
 		let service = Self {
 			db,
 			services: args.services.clone(),
+			#[cfg(test)]
+			current_park: Park::default(),
 			#[cfg(test)]
 			meta_read: Fault::default(),
 			#[cfg(test)]
