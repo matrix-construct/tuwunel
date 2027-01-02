@@ -1,5 +1,7 @@
 //! Reads the chain, side and index rows and each room's pointer, each map once,
-//! checks the event each state row names, and tallies the rows by position,
+//! and the version row of each pointed room's current state.
+//!
+//! It checks the event each state row names, and tallies the rows by position,
 //! group and room.
 //!
 //! What the scans tally is reconciled after the last of them: each position's
@@ -26,7 +28,7 @@ use tuwunel_core::{
 		u64_from_bytes,
 	},
 };
-use tuwunel_database::{KeyBuf, Map, SEP, deserialize_key, serialize_key};
+use tuwunel_database::{Interfix, KeyBuf, Map, SEP, deserialize_key, serialize_key};
 use tuwunel_matrix::ShortEventId;
 
 use super::{
@@ -40,7 +42,7 @@ use crate::{
 	integrity::{ScanExt, Summary, leading_record},
 	rooms::manifold::{
 		index::{Changed, Value as IndexValue},
-		key::{IndexKey, MainKey, Position, SideKey, decode_cell},
+		key::{CurrentVersionKey, IndexKey, MainKey, Position, SideKey, decode_cell},
 	},
 };
 
@@ -51,6 +53,8 @@ pub(super) const SIDE: &str = "roomgroupcellposition_shorteventid";
 pub(super) const INDEX: &str = "roomposition_changedcells";
 
 pub(super) const POINTER: &str = "roomid_shortstatehash";
+
+pub(super) const CURRENT: &str = "roomcell_shorteventid";
 
 pub(super) type Pointers = BTreeMap<OwnedRoomId, u64>;
 
@@ -176,6 +180,32 @@ pub(super) async fn pointers(
 		.ready_try_fold((summary, Pointers::new()), |state, (key, value)| {
 			Ok(pointer_row(state, key, value, limit))
 		})
+		.await
+}
+
+/// Checks that the current state of each room with a pointer names the pointer's
+/// version.
+///
+/// It goes by the pointers, so a room whose pointer the migration could not place
+/// is reported too: it has no current state. Only the version row is read, never
+/// the cells. Rows are read concurrently and recorded in the rooms' order.
+#[tracing::instrument(level = "trace", skip_all)]
+pub(super) async fn current_versions(
+	services: &Services,
+	pointers: &Pointers,
+	summary: Summary,
+	limit: usize,
+) -> Result<Summary> {
+	let current = &services.db[CURRENT];
+
+	pointers
+		.iter()
+		.try_stream()
+		.scanned(&services.server)
+		.wide_and_then(async |(room_id, &pointer)| {
+			current_version(current, room_id, pointer).await
+		})
+		.ready_try_fold(summary, |summary, finding| Ok(recorded(summary, finding, limit)))
 		.await
 }
 
@@ -335,6 +365,31 @@ fn pointer_row(
 fn pointed(mut pointers: Pointers, room_id: &RoomId, pointer: u64) -> Pointers {
 	pointers.insert(room_id.to_owned(), pointer);
 	pointers
+}
+
+#[tracing::instrument(level = "debug", skip_all)]
+async fn current_version(
+	current: &Arc<Map>,
+	room_id: &RoomId,
+	pointer: u64,
+) -> Result<Option<Finding>> {
+	let key: CurrentVersionKey<'_> = (room_id, Interfix);
+	let key = serialize_key(key)?;
+	let version = current.get(&key).await.present()?;
+	let version = version.as_deref().map(u64_from_bytes);
+	let differs = |version| Finding::Current {
+		room_id: room_id.to_owned(),
+		pointer,
+		version,
+	};
+
+	Ok(match version {
+		| None => Some(differs(None)),
+		| Some(Ok(version)) => version
+			.ne(&pointer)
+			.then(|| differs(Some(version))),
+		| Some(Err(_)) => Some(undecodable(CURRENT, &key)),
+	})
 }
 
 async fn index_row(

@@ -7,7 +7,7 @@ use tuwunel_matrix::TypeStateKey;
 
 use super::{
 	config, continued_group, counts, found, history, index_key, index_value, main_key, point,
-	put_meta, restore_meta, side_key, store_event,
+	point_at, put_meta, restore_meta, side_key, store_event,
 };
 use crate::{
 	Services,
@@ -526,7 +526,7 @@ async fn the_pointer_names_the_newest_chain_version() -> Result {
 
 	put_meta(services, top, room_id, Kind::Chain);
 	services.db[INDEX].insert(&index, index_value(Vec::<&TypeStateKey>::new()));
-	services.db[POINTER].insert(pointer_key, top.to_be_bytes());
+	point_at(services, room_id, top)?;
 	assert_eq!(
 		counts(services).await,
 		found([]),
@@ -541,24 +541,24 @@ async fn the_pointer_names_the_newest_chain_version() -> Result {
 	);
 
 	services.db[INDEX].remove(&index);
-	services.db[POINTER].insert(pointer_key, older.to_be_bytes());
+	point_at(services, room_id, older)?;
 	assert_eq!(
 		counts(services).await,
 		found([("pointer-not-newest", 1)]),
 		"a pointer at an older chain version is reported",
 	);
 
-	let empty = room_id!("!empty:x").as_bytes();
+	let empty = room_id!("!empty:x");
 
-	point(services, &oracle);
-	services.db[POINTER].insert(empty, older.to_be_bytes());
+	point(services, &oracle)?;
+	point_at(services, empty, older)?;
 	assert_eq!(
 		counts(services).await,
 		found([("pointer-not-newest", 1)]),
 		"a pointer of a room with no rows is reported",
 	);
 
-	services.db[POINTER].remove(empty);
+	services.db[POINTER].remove(empty.as_bytes());
 	services.db[POINTER].remove(pointer_key);
 	assert_eq!(
 		counts(services).await,

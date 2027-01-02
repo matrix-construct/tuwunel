@@ -108,7 +108,7 @@ async fn rows_name_events_of_their_cells() -> Result {
 		"a chain row naming an unstored event is not reported in a room with no pointer",
 	);
 
-	point(services, &oracle);
+	point(services, &oracle)?;
 	services.db[MAIN].insert(&key, encode_cell(Some(event)));
 
 	let (side, group, side_cell, side_event) = named

@@ -10,15 +10,19 @@ use futures::TryFutureExt;
 use ruma::RoomId;
 use serde_json::{Map, Value as JsonValue};
 use tuwunel_core::Result;
-use tuwunel_database::{KeyBuf, serialize_key};
+use tuwunel_database::{Interfix, KeyBuf, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
-use super::{rows::POINTER, versions::META, walk};
+use super::{
+	rows::{CURRENT, POINTER},
+	versions::META,
+	walk,
+};
 use crate::{
 	Services,
 	rooms::manifold::{
 		index::{Changed, Value as IndexValue},
-		key::{IndexKey, MainKey, Position, SideKey},
+		key::{CurrentVersionKey, IndexKey, MainKey, Position, SideKey},
 		meta::{Kind, Meta},
 		tests::{oracle::Oracle, rows::store},
 	},
@@ -57,7 +61,7 @@ fn found<const KINDS: usize>(counts: [(&'static str, u64); KINDS]) -> Walked {
 fn history(services: &Services, room_id: &RoomId) -> Result<Oracle> {
 	let oracle = stored(services, room_id)?;
 
-	point(services, &oracle);
+	point(services, &oracle)?;
 	store_events(services, &oracle);
 	Ok(oracle)
 }
@@ -69,12 +73,31 @@ fn stored(services: &Services, room_id: &RoomId) -> Result<Oracle> {
 	Ok(oracle)
 }
 
-fn point(services: &Services, oracle: &Oracle) {
+fn point(services: &Services, oracle: &Oracle) -> Result {
 	let newest = oracle
 		.chain_at(u64::MAX)
 		.expect("the history holds a chain version");
 
-	services.db[POINTER].insert(oracle.room_id().as_bytes(), newest.to_be_bytes());
+	point_at(services, oracle.room_id(), newest)
+}
+
+/// Sets a room's pointer and its current state's version row to one handle.
+///
+/// A test then shows the pointer's fault alone, never a disagreement between the
+/// two.
+fn point_at(services: &Services, room_id: &RoomId, handle: u64) -> Result {
+	let handle = handle.to_be_bytes();
+
+	services.db[POINTER].insert(room_id.as_bytes(), handle);
+	services.db[CURRENT].insert(&current_key(room_id)?, handle);
+
+	Ok(())
+}
+
+fn current_key(room_id: &RoomId) -> Result<KeyBuf> {
+	let key: CurrentVersionKey<'_> = (room_id, Interfix);
+
+	serialize_key(key)
 }
 
 /// Stores an event for every value an oracle's rows name.

@@ -1,8 +1,9 @@
 //! Checks the state manifold's stored rows against each other and against the
 //! events they name.
 //!
-//! Each map is walked once, whole, and cross-checked through tables of
-//! versions, positions, groups and rooms. The tables grow with the store's
+//! Each map of the versions is walked once, whole, and cross-checked through
+//! tables of versions, positions, groups and rooms. Of a room's current state only
+//! the version row is read, once for each pointer. The tables grow with the store's
 //! versions, about one entry each, never with its rows. The walk compares maps
 //! read at different moments, so it runs where nothing else writes.
 
@@ -22,7 +23,7 @@ use tuwunel_matrix::TypeStateKey;
 
 use self::{
 	events::records,
-	rows::{chain_rows, index_rows, pointers, side_rows},
+	rows::{chain_rows, current_versions, index_rows, pointers, side_rows},
 	versions::meta_rows,
 };
 use super::{Check, Report, Summary};
@@ -36,10 +37,10 @@ use crate::Services;
 pub(super) static CHECK: Check = Check {
 	name: "state-versions",
 	about: "Every state version's rows, index, meta and group tail agree; each room's pointer \
-	        names its newest chain version; each row names an event of its own cell and room, \
-	        stored if the room has a pointer; and each stored event's recorded after-state \
-	        holds it in its cell and differs from the state before it in no other cell, where \
-	        those rows decode",
+	        names its newest chain version, and its current state's version row names its \
+	        pointer; each version's row names an event of its own cell and room, stored if the \
+	        room has a pointer; and each stored event's recorded after-state holds it in its \
+	        cell and differs from the state before it in no other cell, where those rows decode",
 	quiescent: true,
 	walk: |services, limit| walk(services, limit).boxed(), // type-erasure boundary
 };
@@ -136,6 +137,18 @@ pub enum Finding {
 
 		/// The room's newest index row; none when it has none.
 		newest: Option<u64>,
+	},
+
+	/// A room's current state names another version than its pointer, or none.
+	Current {
+		/// The room.
+		room_id: OwnedRoomId,
+
+		/// The position the pointer names.
+		pointer: u64,
+
+		/// The version the current state names; none when it has no version row.
+		version: Option<u64>,
 	},
 
 	/// An event's after-state record does not hold the event's change alone.
@@ -252,7 +265,8 @@ pub enum EventFault {
 	MalformedMapping,
 }
 
-/// Walks every map once and counts what it finds, keeping the first `limit`
+/// Walks each map of the versions once, reads the version row of each pointed
+/// room's current state, and counts what it finds, keeping the first `limit`
 /// rendered.
 ///
 /// Reading the meta map first lets the later scans check each row's position
@@ -262,6 +276,7 @@ pub(crate) async fn walk(services: &Services, limit: usize) -> Result<Summary> {
 	let (summary, versions) = meta_rows(services, Summary::default(), limit).await?;
 	let summary = recorded(summary, versions.agreement(), limit);
 	let (summary, pointers) = pointers(services, summary, limit).await?;
+	let summary = current_versions(services, &pointers, summary, limit).await?;
 	let state = index_rows(services, &versions, summary, limit).await?;
 	let state = chain_rows(services, &versions, &pointers, state, limit).await?;
 	let (summary, rows) = side_rows(services, &versions, &pointers, state, limit).await?;
@@ -285,6 +300,7 @@ impl Report for Finding {
 			| Self::Misplaced { fault: Misplacement::OtherRoom, .. } => "row-in-other-room",
 			| Self::Misplaced { fault: Misplacement::OtherKind, .. } => "row-of-other-kind",
 			| Self::Pointer { .. } => "pointer-not-newest",
+			| Self::Current { .. } => "current-not-pointer",
 			| Self::Record { fault: RecordFault::Unresolved, .. } => "record-unresolved",
 			| Self::Record { fault: RecordFault::Mismatch, .. } => "record-mismatch",
 			| Self::Event { fault: EventFault::Misfiled, .. } => "misfiled-event",
@@ -372,6 +388,20 @@ impl fmt::Display for Finding {
 				write!(
 					f,
 					"pointer of {room_id} names {pointer}, but the room has no chain version"
+				)
+			},
+			| Self::Current { room_id, pointer, version: Some(version) } => {
+				write!(
+					f,
+					"current state of {room_id} names {version}, not the room's pointer \
+					 {pointer}"
+				)
+			},
+			| Self::Current { room_id, pointer, version: None } => {
+				write!(
+					f,
+					"current state of {room_id} names no version, but the room's pointer names \
+					 {pointer}"
 				)
 			},
 			| Self::Record {

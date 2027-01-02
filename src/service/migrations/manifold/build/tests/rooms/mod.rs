@@ -212,7 +212,7 @@ async fn migrated_rooms_read_as_their_blobs() -> Result {
 
 	assert_eq!(
 		counts,
-		Ok([("pointer-not-newest", 2)].into()),
+		Ok([("current-not-pointer", 2), ("pointer-not-newest", 2)].into()),
 		"the walk finds the copy room's pointer, which the commit repoints, and the skipped \
 		 room's, which stays",
 	);

@@ -100,8 +100,9 @@ async fn a_purge_deletes_the_rows_with_the_pointer() -> Result {
 /// and the stored version go all the same.
 ///
 /// The purge reports the scan's error. The room's manifold rows stay, but its
-/// current state no longer names a version. Once the key is gone, the room's next
-/// first write clears what the purge left.
+/// current state no longer names a version, which the integrity check does not
+/// report in a room without a pointer. Once the key is gone, the room's next first
+/// write clears what the purge left.
 #[tokio::test]
 async fn a_failed_scan_still_deletes_the_pointer() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -136,6 +137,13 @@ async fn a_failed_scan_still_deletes_the_pointer() -> Result {
 		manifold_rows(services, room).await?,
 		held,
 		"the failed scan deletes the version row alone"
+	);
+
+	let found = walk(services, 8).await?.counts;
+
+	assert!(
+		!found.contains_key("current-not-pointer"),
+		"no pointer is there to differ: {found:?}"
 	);
 
 	drop(lock);

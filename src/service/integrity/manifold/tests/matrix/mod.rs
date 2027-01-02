@@ -24,13 +24,14 @@ use tuwunel_database::{Interfix, serialize_key};
 use tuwunel_matrix::TypeStateKey;
 
 use super::{
-	Walked, config, continued_group, counts, found, index_key, main_key, side_key, store_events,
+	Walked, config, continued_group, counts, current_key, found, index_key, main_key, side_key,
+	store_events,
 };
 use crate::{
 	Services,
 	integrity::manifold::{
 		events::EVENT_ROWS,
-		rows::{INDEX, MAIN, POINTER, SIDE},
+		rows::{CURRENT, INDEX, MAIN, POINTER, SIDE},
 		versions::META,
 	},
 	rooms::{
@@ -197,6 +198,7 @@ fn faults(services: &Services, oracle: &Oracle, records: &[Record]) -> Result<Ve
 	let lone_row = side_key(room_id, lone, lone_cell, lone)?;
 	let side_row = side_key(room_id, group, side_cell, side)?;
 	let index = index_key(room_id, sparse)?;
+	let current = current_key(room_id)?;
 	let tail_row = serialize_key((tailed, Interfix))?;
 	let malformed_tail = [&tailed.to_be_bytes()[..], &[0x00]].concat();
 	let member_kind = Kind::Side { group: member_group, anchor: moved };
@@ -256,6 +258,21 @@ fn faults(services: &Services, oracle: &Oracle, records: &[Record]) -> Result<Ve
 			"a pointer past every drawn position",
 			pointer(skipped),
 			Some("pointer-not-newest"),
+		),
+		(
+			"a lost current-state version",
+			unset(CURRENT, &current),
+			Some("current-not-pointer"),
+		),
+		(
+			"a current state at an older chain version",
+			set(CURRENT, &current, &older.to_be_bytes()),
+			Some("current-not-pointer"),
+		),
+		(
+			"a current-state version cut short",
+			set(CURRENT, &current, &newest.to_be_bytes()[1..]),
+			Some("undecodable-row"),
 		),
 		(
 			"a tail key not ending in the separator",
