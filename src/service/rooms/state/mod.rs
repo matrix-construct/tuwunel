@@ -1024,8 +1024,9 @@ pub fn get_event_state(
 ///
 /// # Errors
 ///
-/// A failed scan of the manifold rows, which then stay; the pointer and the
-/// stored version are deleted all the same.
+/// A failed scan of the manifold rows. The pointer, the stored version and the
+/// version row of the room's current state are deleted all the same, and the other
+/// manifold rows stay.
 #[implement(Service)]
 pub(super) async fn delete_room_shortstatehash(
 	&self,
@@ -1033,13 +1034,12 @@ pub(super) async fn delete_room_shortstatehash(
 	_state_lock: &RoomMutexGuard,
 ) -> Result {
 	let db = &self.services.db;
-	let (txn, cleared) = self
-		.services
-		.manifold
+	let manifold = &self.services.manifold;
+	let (txn, cleared) = manifold
 		.stage_room_clear(db.txn(), room_id)
 		.inspect_ok(|(_, deleted)| debug!(%room_id, deleted, "Deleting a room's state."))
 		.map_ok(|(txn, _)| (txn, Ok(())))
-		.unwrap_or_else(|error| (db.txn(), Err(error)))
+		.unwrap_or_else(|error| (manifold.stage_current_unset(db.txn(), room_id), Err(error)))
 		.await;
 
 	let txn = self.stage_room_state_removal(txn, room_id);

@@ -3,19 +3,29 @@
 //! They write an oracle's versions through the manifold's row emitter and
 //! check them through its reads.
 
-use futures::future::lazy;
+use futures::{TryStreamExt, future::lazy};
 use ruma::{RoomId, events::StateEventType};
-use tuwunel_core::{Error, Result, itertools::Itertools};
-use tuwunel_database::Txn;
-use tuwunel_matrix::ShortEventId;
+use tuwunel_core::{
+	Error, Result,
+	itertools::Itertools,
+	utils::{stream::TryReadyExt, u64_from_bytes},
+};
+use tuwunel_database::{Interfix, Txn, deserialize_key, serialize_key};
+use tuwunel_matrix::{ShortEventId, TypeStateKey};
 
 use super::{
-	oracle::{Edit, Oracle, STATE_KEYS, TYPES},
+	oracle::{Edit, Oracle, STATE_KEYS, TYPES, cell},
 	reads_match,
 };
 use crate::{
 	Services,
-	rooms::manifold::{At, Change, Put, Row, Service, Version, version_rows},
+	rooms::{
+		manifold::{
+			At, Change, Current, Put, Row, Service, Version, current_rows, key::CurrentKey,
+			version_rows,
+		},
+		short::ShortStateHash,
+	},
 	test_utils::ExpectedRow,
 };
 
@@ -23,6 +33,13 @@ const MAIN: &str = "roomcellposition_shorteventid";
 const SIDE: &str = "roomgroupcellposition_shorteventid";
 const INDEX: &str = "roomposition_changedcells";
 const META: &str = "shortstatehash_statemeta";
+const CURRENT: &str = "roomcell_shorteventid";
+
+/// A room's current state as stored.
+///
+/// It is the handle its version row names, none without that row, and its cells in
+/// the order of their keys.
+pub(crate) type CurrentState = (Option<u64>, Vec<(TypeStateKey, ShortEventId)>);
 
 /// Writes a version's rows in one write of its own.
 ///
@@ -85,6 +102,90 @@ pub(crate) fn expected_rows(room_id: &RoomId, at: At, changes: &[Change]) -> Vec
 	version_rows(room_id, at, changes)
 		.map(expected)
 		.collect()
+}
+
+/// Lists the rows a version writes to its room's current state, for a batch probe.
+///
+/// A cell the version leaves absent is a row the write deletes.
+pub(crate) fn expected_current(
+	room_id: &RoomId,
+	version: u64,
+	changes: &[Change],
+) -> Vec<ExpectedRow> {
+	let cells = changes.iter().map(|(cell, event)| (cell, *event));
+
+	current_rows(room_id, version, cells)
+		.map(|current| match current {
+			| Current::Cell(Row { key, value }) | Current::Version(Row { key, value }) =>
+				(CURRENT, key, Some(value.to_vec())),
+			| Current::Removed(key) => (CURRENT, key, None),
+		})
+		.collect()
+}
+
+/// Reads a room's current state as stored.
+///
+/// The scan is the test's own, so a check of the writes does not rest on the
+/// manifold's reads.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn current_rows_of(
+	services: &Services,
+	room_id: &RoomId,
+) -> Result<CurrentState> {
+	let prefix = serialize_key((room_id, Interfix))?;
+	let rows: Vec<_> = services.db[CURRENT]
+		.raw_stream_prefix(&prefix)
+		.ready_and_then(|(key, value)| {
+			let named = key
+				.ne(&*prefix)
+				.then(|| deserialize_key(key))
+				.transpose()?
+				.map(|(_, kind, state_key): CurrentKey<'_>| cell(kind, state_key));
+
+			Ok((named, u64_from_bytes(value)?))
+		})
+		.try_collect()
+		.await?;
+
+	let version = rows
+		.iter()
+		.find(|(named, _)| named.is_none())
+		.map(|&(_, version)| version);
+
+	let cells = rows
+		.into_iter()
+		.filter_map(|(named, event)| named.map(|cell| (cell, event)))
+		.collect();
+
+	Ok((version, cells))
+}
+
+/// Sets one cell of a room's state in a write of its own, and returns the
+/// room's state after it.
+///
+/// The write takes the room's state lock, as an event's does.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn commit_cell(
+	services: &Services,
+	room_id: &RoomId,
+	kind: &str,
+	state_key: &str,
+	event: ShortEventId,
+) -> Result<ShortStateHash> {
+	let manifold = &services.manifold;
+	let state_lock = services.state.mutex.lock(room_id).await;
+	let prepared = manifold
+		.prepare_cell(room_id, &StateEventType::from(kind), state_key, event)
+		.await?;
+
+	let (txn, state, count) = manifold
+		.stage_prepared(services.db.txn(), room_id, prepared, &state_lock)
+		.await?;
+
+	txn.execute();
+	drop(count);
+
+	Ok(state)
 }
 
 /// Draws a position from the global counter for a version a test writes

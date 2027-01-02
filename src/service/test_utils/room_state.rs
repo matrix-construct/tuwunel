@@ -39,16 +39,18 @@ const UNPLACED: ShortStateHash = 1 << 39;
 
 const META: &str = "shortstatehash_statemeta";
 
-const PREFIXED: [&str; 3] = [
+const PREFIXED: [&str; 4] = [
+	"roomcell_shorteventid",
 	"roomcellposition_shorteventid",
 	"roomgroupcellposition_shorteventid",
 	"roomposition_changedcells",
 ];
 
-const CONTENTS: [&str; 6] = [
+const CONTENTS: [&str; 7] = [
 	"statehash_shortstatehash",
 	"shortstatehash_statediff",
 	"shortstatehash_statemeta",
+	"roomcell_shorteventid",
 	"roomcellposition_shorteventid",
 	"roomgroupcellposition_shorteventid",
 	"roomposition_changedcells",

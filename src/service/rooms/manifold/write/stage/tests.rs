@@ -23,15 +23,16 @@ use crate::{
 	Services,
 	rooms::{
 		manifold::{
-			At, Chained, Prepared, Service,
+			At, Chained, Prepared, Service, current_rows,
 			key::{IndexKey, Position, RoomPrefix, SideKey, encoded_cmp, key_buf},
 			meta::{TailKey, decode_tail},
 			tests::{
 				oracle::{Edit, Oracle, STATE_KEYS, Seeded, TYPES, cell, set},
 				rows::store,
 				writer::{
-					assert_versions, chain_of, executed, expected_rows, is_inconsistent, point,
-					position, side_of,
+					assert_versions, chain_of, commit_cell, current_rows_of, executed,
+					expected_current, expected_rows, is_inconsistent, point, position, resolved,
+					side_of,
 				},
 			},
 		},
@@ -55,8 +56,12 @@ const STEPS: u64 = 24;
 
 const FIRST_EVENT_ID: ShortEventId = 100;
 
-/// Each write publishes a version's rows and the room's pointer together, and
-/// each stored version reads as the oracle that mirrors the stages.
+/// Each write publishes a version's rows, the room's current state and its
+/// pointer together, and each stored version reads as the oracle that mirrors the
+/// stages.
+///
+/// The current state left at the end is the last version's, its removed cells
+/// gone. Its map orders a cell before its extensions, which the oracle does not.
 ///
 /// Single cells and full states alternate over a room started without state;
 /// every eighth step re-sends an event the tail already holds, which stages
@@ -78,12 +83,20 @@ async fn staged_versions_land_in_one_write_and_read_as_the_oracle() -> Result {
 		.try_fold(oracle, |oracle, step| advance(services, oracle, step))
 		.await?;
 
+	let tail = oracle
+		.chain_at(u64::MAX)
+		.expect("the walk leaves state");
+
+	let (version, cells) = current_rows_of(services, room_id).await?;
+	let cells = cells
+		.into_iter()
+		.sorted_by(|(a, _), (b, _)| encoded_cmp(a, b))
+		.collect_vec();
+
+	assert_eq!(cells, oracle.full(tail), "the current state is the last version's");
+	assert_eq!(version, Some(tail), "the current state names the last version");
+	assert_eq!(pointer(services, room_id).await?, Some(tail), "the pointer names it too");
 	assert_versions(&services.manifold, &oracle).await?;
-	assert_eq!(
-		pointer(services, room_id).await?,
-		oracle.chain_at(u64::MAX),
-		"the pointer names the last version",
-	);
 
 	Ok(())
 }
@@ -111,10 +124,7 @@ async fn a_two_version_stage_points_at_the_last() -> Result {
 	let wanted =
 		BTreeMap::from([(cell(MEMBER, JOINER), 10), (cell(T, "a"), 1), (cell(T, "b"), 5)]);
 
-	let cells = wanted.iter().map(|(cell, event)| (cell, *event));
-	let first = manifold.prepare_full(room_id, cells).await?;
-	let second = joined(manifold, room_id, &first).await?;
-	let first = chained(first);
+	let [first, second] = joined_over(manifold, room_id, &wanted).await?;
 
 	assert_eq!(first.changes(), [set(T, "b", 5)], "the first sets the response's new cell");
 	assert_eq!(second.changes(), [set(MEMBER, JOINER, 11)], "the second sets the join");
@@ -135,6 +145,70 @@ async fn a_two_version_stage_points_at_the_last() -> Result {
 	let oracle = chain_of(oracle, p2, &[set(MEMBER, JOINER, 11)]);
 
 	assert_versions(manifold, &oracle).await
+}
+
+/// A write of two versions leaves the room's current state at the second.
+///
+/// In the first room the response's state adds a cell and the join sets another. In
+/// the second the response lacks the member the join sets, so one write deletes the
+/// member's row and then writes it, and the row stands.
+#[tokio::test]
+async fn a_two_version_write_leaves_the_last_versions_current_state() -> Result {
+	let Some(fixture) = fixture(Figment::new()).await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let member = (cell(MEMBER, JOINER), 10);
+	let (a, b) = ((cell(T, "a"), 1), (cell(T, "b"), 5));
+	let joined = (cell(MEMBER, JOINER), 11);
+
+	let response = BTreeMap::from([member, a.clone(), b.clone()]);
+
+	assert_joined_state(services, room_id!("!t:x"), response, &[joined.clone(), a.clone(), b])
+		.await?;
+
+	let response = BTreeMap::from([a.clone()]);
+
+	assert_joined_state(services, room_id!("!t:x.y"), response, &[joined, a]).await
+}
+
+/// Joins a room that holds a member and a cell over a response's state, and
+/// checks the current state the write leaves.
+///
+/// The write is indexed, as a remote join's is. The current state is compared with
+/// the cells given and with what the join's version reads as, so neither can be
+/// wrong alone.
+async fn assert_joined_state(
+	services: &Services,
+	room_id: &RoomId,
+	response: BTreeMap<TypeStateKey, ShortEventId>,
+	left: &[(TypeStateKey, ShortEventId)],
+) -> Result {
+	let manifold = &services.manifold;
+
+	commit_cell(services, room_id, MEMBER, JOINER, 10).await?;
+	commit_cell(services, room_id, T, "a", 1).await?;
+
+	let versions = joined_over(manifold, room_id, &response).await?;
+	let txn = services.db.indexed_txn();
+	let (txn, staged, state_lock) = stage_in(services, txn, room_id, versions).await?;
+
+	txn.execute();
+	drop(state_lock);
+
+	let newest = staged.newest();
+	let (version, cells) = current_rows_of(services, room_id).await?;
+	let full: Vec<_> = manifold
+		.version_full(&resolved(manifold, newest).await?)
+		.try_collect()
+		.await?;
+
+	assert_eq!(cells, left, "{room_id}'s current state is the join's");
+	assert_eq!(version, Some(newest), "{room_id}'s current state names the join's version");
+	assert_eq!(full, left, "{room_id}'s version reads as its current state");
+
+	Ok(())
 }
 
 /// The oldest version's count stays unretired until the write that stages it
@@ -275,7 +349,8 @@ async fn a_position_not_above_its_parent_is_refused() -> Result {
 /// first version.
 ///
 /// The meta rows of the versions they name and their groups' tail rows go with
-/// them. A neighbour whose id extends the room's keeps its own rows.
+/// them, and so does an old current state, whatever version it names. A neighbour
+/// whose id extends the room's keeps its own rows.
 #[tokio::test]
 async fn a_room_without_state_clears_what_it_kept_in_its_first_write() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -295,11 +370,24 @@ async fn a_room_without_state_clears_what_it_kept_in_its_first_write() -> Result
 	store(manifold, &kept)?;
 	point(services, neighbour, 701).await;
 
+	let old_cells = [set(T, "a", 1), set(T, "aa", 2)];
+
+	keep_current(services, room_id, 999, &old_cells);
+	keep_current(services, neighbour, 701, &[set(T, "a", 9)]);
+
 	let first = created(manifold, room_id, 10).await?;
 	let changes = first.changes().to_vec();
 	let (txn, staged, state_lock) = stage(services, room_id, [first]).await?;
 	let created = staged.handles[0];
 	let new_rows = expected_rows(room_id, At::Chain(created), &changes);
+	let old_current = old_cells.map(|(cell, _)| (cell, None));
+	let deleted = expected_current(room_id, created, &old_current)
+		.into_iter()
+		.skip(1);
+
+	let current = expected_current(room_id, created, &changes)
+		.into_iter()
+		.chain(deleted);
 
 	let old_rows = left
 		.handles()
@@ -310,6 +398,7 @@ async fn a_room_without_state_clears_what_it_kept_in_its_first_write() -> Result
 		.iter()
 		.cloned()
 		.chain(once(pointer_row(room_id, created)))
+		.chain(current)
 		.chain(old_rows)
 		.collect_vec();
 
@@ -318,6 +407,17 @@ async fn a_room_without_state_clears_what_it_kept_in_its_first_write() -> Result
 	drop(state_lock);
 
 	assert_eq!(seen, vec![Some(true); rows.len()], "the clearing lands with the version");
+	assert_eq!(
+		current_rows_of(services, room_id).await?,
+		(Some(created), vec![(cell(CREATE, ""), 10)]),
+		"the current state is the first version's alone",
+	);
+
+	assert_eq!(
+		current_rows_of(services, neighbour).await?,
+		(Some(701), vec![(cell(T, "a"), 9)]),
+		"the neighbour keeps its current state",
+	);
 
 	for handle in left.handles() {
 		let resolved = manifold.resolve(handle).await?;
@@ -352,6 +452,18 @@ async fn a_room_without_state_clears_what_it_kept_in_its_first_write() -> Result
 	assert!(tail.is_err_and(|error| error.is_not_found()), "the group's tail row is gone");
 
 	assert_versions(manifold, &kept).await
+}
+
+/// Writes a room's current state alone, whatever its chain holds.
+///
+/// The version it names need not exist, as in rows no pointer vouches for.
+fn keep_current(services: &Services, room_id: &RoomId, version: u64, cells: &[Edit]) {
+	let cells = cells.iter().map(|(cell, event)| (cell, *event));
+
+	services
+		.manifold
+		.stage_currents(services.db.txn(), current_rows(room_id, version, cells))
+		.execute();
 }
 
 /// An undecodable key under the room's prefix refuses the room's first write.
@@ -511,7 +623,8 @@ async fn advance(
 /// Stages a prepared version and commits it under probes, returning the oracle
 /// with the step's own edits mirrored.
 ///
-/// Every row the version writes is probed, and the room's pointer. The oracle
+/// Every row the version writes is probed, its rows in the room's current state
+/// among them, and the room's pointer. The oracle
 /// takes the edits the step meant, not the prepare's changes, so a prepare
 /// that changes anything else reads differently.
 async fn probed(
@@ -534,6 +647,7 @@ async fn probed(
 
 	let rows = expected_rows(&room_id, At::Chain(position), &changes)
 		.into_iter()
+		.chain(expected_current(&room_id, position, &changes))
 		.chain(once(pointer_row(&room_id, position)))
 		.collect_vec();
 
@@ -627,10 +741,23 @@ async fn stage<Versions>(
 where
 	Versions: IntoIterator<Item = Chained, IntoIter: Send> + Send,
 {
+	stage_in(services, services.db.txn(), room_id, versions).await
+}
+
+/// Stages versions as `stage` does, into a write the caller opened.
+async fn stage_in<Versions>(
+	services: &Services,
+	txn: Txn,
+	room_id: &RoomId,
+	versions: Versions,
+) -> Result<(Txn, Staged, RoomMutexGuard)>
+where
+	Versions: IntoIterator<Item = Chained, IntoIter: Send> + Send,
+{
 	let state_lock = services.state.mutex.lock(room_id).await;
 	let (txn, staged) = services
 		.manifold
-		.stage_chain(services.db.txn(), room_id, versions, &state_lock)
+		.stage_chain(txn, room_id, versions, &state_lock)
 		.await?;
 
 	Ok((txn, staged, state_lock))
@@ -703,6 +830,22 @@ async fn prepared(
 	manifold
 		.prepare_cell(room_id, &kind, state_key, event)
 		.await
+}
+
+/// Prepares a remote join's two versions: the response's state, then the join on
+/// it.
+///
+/// Both are prepared before either is staged, as a join prepares them.
+async fn joined_over(
+	manifold: &Service,
+	room_id: &RoomId,
+	state: &BTreeMap<TypeStateKey, ShortEventId>,
+) -> Result<[Chained; 2]> {
+	let cells = state.iter().map(|(cell, event)| (cell, *event));
+	let first = manifold.prepare_full(room_id, cells).await?;
+	let second = joined(manifold, room_id, &first).await?;
+
+	Ok([chained(first), second])
 }
 
 async fn joined(manifold: &Service, room_id: &RoomId, first: &Prepared) -> Result<Chained> {

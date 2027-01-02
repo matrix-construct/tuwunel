@@ -2,26 +2,33 @@
 //! and every manifold row.
 //!
 //! The rows are found by a scan. When it fails, the pointer and the stored version
-//! are deleted without them, and every row stays.
+//! are deleted without them, and every row stays but one: the version row that
+//! would still name the room's current state.
 
 use ruma::{OwnedEventId, RoomId, RoomVersionId, UserId, room_id};
 use serde_json::{Value, json};
 use tuwunel_core::{Error, Result, config::Figment, result::NotFound};
-use tuwunel_database::keyval::KeyBuf;
+use tuwunel_database::{Interfix, keyval::KeyBuf, serialize_key};
 
 use super::{VERSION, purge};
 use crate::{
 	Services,
 	integrity::manifold::walk,
+	rooms::manifold::tests::{
+		oracle::cell,
+		writer::{commit_cell, current_rows_of},
+	},
 	test_utils::{
 		Crash, ExpectedRow, alice, bob, crash_at_write, expected_at_write, fixture, full_state,
 		manifold_rows, member_event, phased_fixture, public_room, receive, signed, state_pointer,
-		timeline_room, with_field,
+		timeline_room, versions, with_field,
 	},
 };
 
 const POINTER: &str = "roomid_shortstatehash";
 const META: &str = "shortstatehash_statemeta";
+const CURRENT: &str = "roomcell_shorteventid";
+const MAIN: &str = "roomcellposition_shorteventid";
 
 /// A purged room keeps no manifold row and no pointer.
 ///
@@ -92,7 +99,9 @@ async fn a_purge_deletes_the_rows_with_the_pointer() -> Result {
 /// A manifold key that does not decode fails the purge's scan, and the pointer
 /// and the stored version go all the same.
 ///
-/// The purge reports the scan's error, and the room's manifold rows stay whole.
+/// The purge reports the scan's error. The room's manifold rows stay, but its
+/// current state no longer names a version. Once the key is gone, the room's next
+/// first write clears what the purge left.
 #[tokio::test]
 async fn a_failed_scan_still_deletes_the_pointer() -> Result {
 	let Some(fixture) = fixture(Figment::new()).await? else {
@@ -105,9 +114,14 @@ async fn a_failed_scan_still_deletes_the_pointer() -> Result {
 
 	branched_room(services, room).await?;
 	services.db[VERSION].insert(room, b"11");
-	services.db["roomcellposition_shorteventid"].insert(&cut_position.concat(), b"");
+	services.db[MAIN].insert(&cut_position.concat(), b"");
 
-	let held = manifold_rows(services, room).await?;
+	let version = serialize_key((room, Interfix))?;
+	let (unset, held): (Vec<_>, Vec<_>) = manifold_rows(services, room)
+		.await?
+		.into_iter()
+		.partition(|(map, key, _)| *map == CURRENT && *key == version);
+
 	let lock = services.state.mutex.lock(room).await;
 	let purge = services
 		.state
@@ -117,7 +131,25 @@ async fn a_failed_scan_still_deletes_the_pointer() -> Result {
 	assert!(matches!(purge, Err(Error::SerdeDe(..))), "the scan's error: {purge:?}");
 	assert!(services.db[POINTER].get(room).await.is_missing(), "the purge left the pointer");
 	assert!(services.db[VERSION].get(room).await.is_missing(), "the purge left the version");
-	assert_eq!(manifold_rows(services, room).await?, held, "the failed scan deleted rows");
+	assert_eq!(unset.len(), 1, "the room's current state names a version");
+	assert_eq!(
+		manifold_rows(services, room).await?,
+		held,
+		"the failed scan deletes the version row alone"
+	);
+
+	drop(lock);
+	services.db[MAIN].remove(&cut_position.concat());
+
+	let first = commit_cell(services, room, "t", "a", 5).await?;
+
+	assert_eq!(
+		current_rows_of(services, room).await?,
+		(Some(first), vec![(cell("t", "a"), 5)]),
+		"the next first write leaves its own state alone"
+	);
+
+	assert_eq!(versions(services, room).await?, [first], "and no version but its own");
 
 	Ok(())
 }

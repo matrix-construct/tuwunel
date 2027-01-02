@@ -20,6 +20,8 @@ use crate::{
 	},
 };
 
+const CURRENT: &str = "roomcell_shorteventid";
+
 /// A rejoin whose response names the room's own state adds the join's version
 /// alone.
 ///
@@ -193,7 +195,7 @@ async fn a_purged_room_rejoins_with_a_fresh_chain() -> Result {
 	let rows = manifold_rows(services, room_id).await?;
 	let oldest = rows
 		.iter()
-		.filter(|(map, ..)| *map != handle_map())
+		.filter(|(map, ..)| ![handle_map(), CURRENT].contains(map))
 		.filter_map(|(_, key, _)| key.last_chunk())
 		.map(|stored| !u64::from_be_bytes(*stored))
 		.min();

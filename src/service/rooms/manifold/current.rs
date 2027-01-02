@@ -6,7 +6,7 @@
 //! reads both.
 
 use ruma::RoomId;
-use tuwunel_core::implement;
+use tuwunel_core::{Result, implement, utils::stream::TryReadyExt};
 use tuwunel_database::{Interfix, KeyBuf, Txn};
 
 use super::{
@@ -48,6 +48,30 @@ pub fn stage_current(&self, txn: Txn, current: Current) -> Txn {
 #[implement(Service)]
 pub fn stage_current_unset(&self, txn: Txn, room_id: &RoomId) -> Txn {
 	removed(txn, &self.db.roomcell_shorteventid, version_key(room_id))
+}
+
+/// Stages the delete of every row of a room's current state.
+///
+/// Returns the caller's write and how many rows there were. The room's prefix
+/// finds a row even when its key does not decode.
+///
+/// # Errors
+///
+/// A failed read. The write passed in is dropped.
+#[implement(Service)]
+pub(super) async fn stage_current_clear(
+	&self,
+	txn: Txn,
+	room_id: &RoomId,
+) -> Result<(Txn, usize)> {
+	let map = &self.db.roomcell_shorteventid;
+	let prefix = version_key(room_id);
+
+	map.raw_keys_prefix(&prefix)
+		.ready_try_fold((txn, 0_usize), |(txn, deleted), key| {
+			Ok((removed(txn, map, key), deleted.saturating_add(1)))
+		})
+		.await
 }
 
 // Every cell's key starts with it, so it is also the prefix of a scan.

@@ -26,7 +26,7 @@ use tuwunel_database::{Interfix, Map, Qry, Txn, deserialize_key};
 
 use super::{
 	chain::{Chained, Parent, Prepared},
-	rows::version_rows,
+	rows::{current_rows, removed, version_rows},
 };
 use crate::{
 	globals::Permit,
@@ -112,10 +112,14 @@ pub async fn stage_prepared(
 /// The caller holds the state lock of `room_id` and supplies versions prepared
 /// for that room. The pointer is read again first: the first version's parent
 /// must be the room's current state, and each later version's the one staged
-/// before it.
-/// Each version then takes a fresh position, which must rise above its
-/// predecessor's. An error drops the whole write passed in, with any rows the
-/// caller staged in it before the call.
+/// before it. Each version then takes a fresh position, which must rise above its
+/// predecessor's.
+///
+/// The room's current state moves with the pointer. Each version sets or deletes
+/// the cells it changes there, and the version row names the last one staged.
+///
+/// An error drops the whole write passed in, with any rows the caller staged in it
+/// before the call.
 ///
 /// # Errors
 ///
@@ -211,7 +215,10 @@ fn stage_later(
 }
 
 /// Draws a version's position, checks that it rises above `floor`, and stages
-/// the version's rows.
+/// the version's rows and the room's current state at it.
+///
+/// Both go in the caller's write, so the current state never names a version
+/// whose rows are not there.
 #[implement(Service)]
 fn stage_version(
 	&self,
@@ -232,8 +239,16 @@ fn stage_version(
 	}
 
 	let rows = version_rows(room_id, At::Chain(position), &version.changes);
+	let txn = self.stage_rows(txn, rows);
 
-	Ok((self.stage_rows(txn, rows), position, count))
+	let cells = version
+		.changes
+		.iter()
+		.map(|(cell, event)| (cell, *event));
+
+	let txn = self.stage_currents(txn, current_rows(room_id, position, cells));
+
+	Ok((txn, position, count))
 }
 
 #[implement(Service)]
@@ -250,15 +265,16 @@ fn draw(&self) -> (u64, Permit) {
 
 /// Stages the deletes of every manifold row a room holds.
 ///
-/// They are its main, side and index keys, the meta rows of the versions those
-/// name and the tail rows of the groups. Returned beside the write is how many
-/// keys the room held. A key may be damaged and name another room's version: the
-/// key is deleted, and a version whose meta row does not name this room stays.
+/// They are its main, side and index keys, its current state, the meta rows of the
+/// versions those name and the tail rows of the groups. Returned beside the write
+/// is how many keys the room held. A key may be damaged and name another room's
+/// version: the key is deleted, and a version whose meta row does not name this
+/// room stays.
 ///
 /// # Errors
 ///
-/// A failed read, or a key that does not decode. The write passed in is dropped,
-/// with any rows the caller staged in it before the call.
+/// A failed read, or a main, side or index key that does not decode. The write
+/// passed in is dropped, with any rows the caller staged in it before the call.
 #[implement(Service)]
 pub async fn stage_room_clear(&self, txn: Txn, room_id: &RoomId) -> Result<(Txn, usize)> {
 	let db = &self.db;
@@ -281,6 +297,7 @@ pub async fn stage_room_clear(&self, txn: Txn, room_id: &RoomId) -> Result<(Txn,
 	let cleared = scanned(cleared, index, &prefix, index_place).await?;
 
 	let Cleared { txn, positions, groups, deleted } = cleared;
+	let (txn, current) = self.stage_current_clear(txn, room_id).await?;
 	let handles = distinct(positions, &groups);
 	let foreign = self.not_owned(room_id, &handles).await?;
 
@@ -300,7 +317,7 @@ pub async fn stage_room_clear(&self, txn: Txn, room_id: &RoomId) -> Result<(Txn,
 		.chain(tails)
 		.fold(txn, |txn, key| removed(txn, meta, key));
 
-	Ok((txn, deleted))
+	Ok((txn, deleted.saturating_add(current)))
 }
 
 /// Finds which of `handles` have a meta row that does not name the room, in the
@@ -409,9 +426,4 @@ fn expect_parent(room_id: &RoomId, version: &Chained, expected: Parent) -> Resul
 fn pushed(mut handles: Handles, handle: ShortStateHash) -> Handles {
 	handles.push(handle);
 	handles
-}
-
-fn removed(mut txn: Txn, map: &Map, key: impl AsRef<[u8]>) -> Txn {
-	txn.del_raw(map, key);
-	txn
 }
