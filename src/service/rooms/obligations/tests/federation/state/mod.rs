@@ -6,7 +6,7 @@
 //! timeline whose members' events the run can read.
 
 use ruma::{
-	EventId, OwnedEventId, RoomId, RoomVersionId, UserId,
+	EventId, RoomId,
 	events::room::{member::MembershipState, topic::RoomTopicEventContent},
 	room_id, server_name, user_id,
 };
@@ -14,26 +14,20 @@ use tuwunel_core::{Result, config::Figment};
 use tuwunel_matrix::pdu::{PduBuilder, RawPduId};
 
 use super::{
-	super::super::{
-		key::{Audience, audience, federation, lane},
-		runner::Outcome,
+	super::{
+		super::{
+			key::{Audience, audience, federation, lane},
+			runner::Outcome,
+		},
+		Cited, Placed, assert_keeps, built, member, opened,
 	},
-	assert_keeps, queued, record_key, servers, step, step_parked,
+	queued, record_key, servers, step, step_parked,
 };
 use crate::{
 	Services,
 	rooms::short::ShortStateHash,
-	test_utils::{
-		bob, damage_state, fixture, member_event, membership, public_room, signed, state_pointer,
-		timeline_event, timeline_room,
-	},
+	test_utils::{damage_state, fixture, membership, state_pointer},
 };
-
-// The create event and the join rules a member event of a `remote_room` cites.
-type Cited = (OwnedEventId, OwnedEventId);
-
-// An event of a room's timeline, with its position.
-type Placed = (OwnedEventId, RawPduId);
 
 #[tokio::test]
 #[tracing::instrument(level = "debug")]
@@ -404,7 +398,7 @@ async fn assert_parked(
 
 	assert_eq!(*outcome, Outcome::Handled(record_key(id)), "the failed run ends");
 	assert!(queued(services, id).await?.is_empty(), "queueing the event for no server");
-	assert_keeps(services, id, &value).await;
+	assert_keeps(services, &record_key(id), &value).await;
 
 	Ok(())
 }
@@ -416,32 +410,11 @@ async fn assert_parked(
 /// room's state agree on its servers. Its two remote joins are returned.
 #[tracing::instrument(level = "debug", skip_all)]
 async fn remote_room(services: &Services, room: &RoomId) -> Result<(Cited, [Placed; 2])> {
-	let events = public_room(services, room)?;
-	let [(create, _), _, (rules, _)] = events.clone();
-	let cited = (create, rules);
-
-	timeline_room(services, room, events).await?;
-
+	let cited = opened(services, room).await?;
 	let a = member(services, room, &cited, user_id!("@a:a.test"), "join").await?;
 	let b = member(services, room, &cited, user_id!("@b:b.test"), "join").await?;
 
 	Ok((cited, [a, b]))
-}
-
-#[tracing::instrument(level = "debug", skip_all)]
-async fn member(
-	services: &Services,
-	room: &RoomId,
-	(create, rules): &Cited,
-	user: &UserId,
-	membership: &str,
-) -> Result<Placed> {
-	let event = member_event(room, user, membership, create, rules);
-	let event = signed(services, &RoomVersionId::V11, event)?;
-	let event_id = event.0.clone();
-	let id = timeline_event(services, room, event).await?;
-
-	Ok((event_id, id))
 }
 
 /// Schedules an event, then joins `@c:c.test` to its room.
@@ -468,20 +441,6 @@ async fn schedule(services: &Services, room: &RoomId, event: &EventId, id: RawPd
 		.obligations
 		.schedule_federation(room, event, &id)
 		.await
-}
-
-/// Builds and appends an event of `@bob:localhost`'s, returning its position.
-///
-/// Its federation record is outstanding there, as no worker runs.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn built(services: &Services, room: &RoomId, builder: PduBuilder) -> Result<RawPduId> {
-	let state_lock = services.state.mutex.lock(room).await;
-	let event_id = services
-		.timeline
-		.build_and_append_pdu(builder, bob(), room, &state_lock)
-		.await?;
-
-	services.timeline.get_pdu_id(&event_id).await
 }
 
 /// Reads the audience and the room state the outstanding record at `id` names.

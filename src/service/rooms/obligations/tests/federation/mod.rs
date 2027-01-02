@@ -28,10 +28,10 @@ use tuwunel_matrix::pdu::{PduBuilder, RawPduId};
 use super::{
 	super::{
 		Effect,
-		key::{Audience, Key, audience, encode, lane, park, tag, unpark},
+		key::{Audience, Key, audience, encode, lane, park, tag},
 		runner::{Held, Outcome},
 	},
-	Exit, early, normal, store_pdu,
+	Exit, assert_keeps, early, normal, store_pdu,
 	worker::{
 		crash_at, event_at, outstanding, ran, reached_commit, retired, step_parked, with_worker,
 	},
@@ -134,7 +134,7 @@ async fn a_failed_read_of_the_rooms_servers_queues_nothing() -> Result {
 	assert!(dispatched(services).is_empty(), "and waking no sender");
 	assert!(outstanding(services).await?.is_empty(), "its record left the lane");
 
-	assert_keeps(services, id, &[0]).await;
+	assert_keeps(services, &key, &[0]).await;
 
 	services.db["roomserverids"].remove(&unreadable);
 	services.db["roomeffectpdu_parked"].insert(&key, park(0, 1, &[0]));
@@ -632,21 +632,6 @@ async fn step(services: &Services, id: RawPduId) -> Outcome {
 		.step(lane, lane.head())
 		.await
 		.1
-}
-
-/// Asserts that the record at `id` is parked, keeping `value` behind its head.
-///
-/// One that is absent or cannot be read fails as one holding another value does.
-#[tracing::instrument(level = "debug", skip_all)]
-async fn assert_keeps(services: &Services, id: RawPduId, value: &[u8]) {
-	let parked = services.db["roomeffectpdu_parked"]
-		.get(&record_key(id))
-		.map(Result::ok)
-		.await;
-
-	let kept = parked.as_deref().map(|parked| unpark(parked).2);
-
-	assert_eq!(kept, Some(value), "its record parked, keeping its value");
 }
 
 /// Maps `room` to the short ID the seeded events of these tests carry.

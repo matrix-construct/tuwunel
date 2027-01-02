@@ -17,7 +17,9 @@ use std::{
 
 use futures::TryStreamExt;
 use loole::Receiver;
-use ruma::{EventId, OwnedRoomId, RoomId, event_id, room_id, user_id};
+use ruma::{
+	EventId, OwnedEventId, OwnedRoomId, RoomId, RoomVersionId, UserId, event_id, room_id, user_id,
+};
 use serde_json::{Value as JsonValue, json, to_vec};
 use tokio::{
 	sync::{Mutex, Notify, watch},
@@ -25,7 +27,7 @@ use tokio::{
 };
 use tuwunel_core::{Err, Result, config::Figment, err, implement, utils::BoolExt};
 use tuwunel_database::{Engine, Map};
-use tuwunel_matrix::pdu::{PduCount, PduId, RawPduId};
+use tuwunel_matrix::pdu::{PduBuilder, PduCount, PduId, RawPduId};
 
 use self::worker::WAIT;
 use super::key::{
@@ -35,8 +37,16 @@ use super::key::{
 use crate::{
 	Services,
 	globals::Service as Globals,
-	test_utils::{fixture, pdu_id, pdu_json, released_after},
+	test_utils::{
+		append_built, fixture, member_event, pdu_id, pdu_json, public_room, released_after,
+		signed, timeline_event, timeline_room,
+	},
 };
+
+// The create event and the join rules a member event of an `opened` room cites.
+type Cited = (OwnedEventId, OwnedEventId);
+
+type Placed = (OwnedEventId, RawPduId);
 
 /// Hooks the runs, the reads and the hints call, which a test sets to park,
 /// fail, stop or follow the worker.
@@ -660,6 +670,64 @@ fn store_pdu(
 	services.db["eventid_pduid"].insert(event, id.as_bytes());
 
 	Ok(())
+}
+
+/// Lays down the first three events of `@bob:localhost`'s public v11 room.
+///
+/// They are events of the room's timeline, so its membership index and its state
+/// agree. What a later member event cites is returned.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn opened(services: &Services, room: &RoomId) -> Result<Cited> {
+	let events = public_room(services, room)?;
+	let [(create, _), _, (rules, _)] = events.clone();
+
+	timeline_room(services, room, events).await?;
+
+	Ok((create, rules))
+}
+
+/// Appends a member event of `user`'s own to an [`opened`] room.
+///
+/// The event's ID is returned with its position in the timeline.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn member(
+	services: &Services,
+	room: &RoomId,
+	(create, rules): &Cited,
+	user: &UserId,
+	membership: &str,
+) -> Result<Placed> {
+	let event = member_event(room, user, membership, create, rules);
+	let event = signed(services, &RoomVersionId::V11, event)?;
+	let event_id = event.0.clone();
+	let id = timeline_event(services, room, event).await?;
+
+	Ok((event_id, id))
+}
+
+/// Builds and appends an event of `@bob:localhost`'s, returning its position.
+///
+/// The records its write staged are outstanding there, as no worker runs.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn built(services: &Services, room: &RoomId, builder: PduBuilder) -> Result<RawPduId> {
+	let event_id = append_built(services, room, builder).await?;
+
+	services.timeline.get_pdu_id(&event_id).await
+}
+
+/// Asserts that the record at `key` is parked, keeping `value` behind its head.
+///
+/// One that is absent or cannot be read fails as one holding another value does.
+#[tracing::instrument(level = "debug", skip_all)]
+async fn assert_keeps(services: &Services, key: &Key, value: &[u8]) {
+	let parked = services.db["roomeffectpdu_parked"]
+		.get(key)
+		.await
+		.ok();
+
+	let kept = parked.as_deref().map(|parked| unpark(parked).2);
+
+	assert_eq!(kept, Some(value), "its record parked, keeping its value");
 }
 
 async fn present(map: &Arc<Map>, key: &[u8]) -> bool { map.exists(key).await.is_ok() }

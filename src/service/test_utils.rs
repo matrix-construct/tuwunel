@@ -1164,6 +1164,23 @@ pub(crate) fn membership(user_id: &UserId, membership: MembershipState) -> PduBu
 	PduBuilder::state(user_id.as_str(), &RoomMemberEventContent::new(membership))
 }
 
+/// Builds and appends an event of `@bob:localhost`'s, returning its ID.
+///
+/// It takes the room's state lock itself, so the caller must not hold it.
+#[tracing::instrument(level = "debug", skip_all)]
+pub(crate) async fn append_built(
+	services: &Services,
+	room: &RoomId,
+	builder: PduBuilder,
+) -> Result<OwnedEventId> {
+	let state_lock = services.state.mutex.lock(room).await;
+
+	services
+		.timeline
+		.build_and_append_pdu(builder, bob(), room, &state_lock)
+		.await
+}
+
 /// Sends an `m.room.message` with `content` as `sender`.
 ///
 /// The guard must belong to `room`.
