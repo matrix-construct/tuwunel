@@ -33,6 +33,9 @@ use crate::test_utils::{
 /// whether the item was absent.
 type Answer = (&'static str, Result<String, bool>);
 
+// The `room_state_*` reads, whose answers come first in `current_reads`.
+const HANDLELESS: usize = 8;
+
 #[derive(Debug, PartialEq)]
 struct UserReads {
 	sees: bool,
@@ -64,6 +67,41 @@ async fn current_state_reads_route_by_the_pointer() -> Result {
 	let answers = current_reads(&services.state_accessor, &seeded.room_id).await;
 
 	assert_eq!(answers, expected_current_reads(), "the reads of the room's second state");
+
+	Ok(())
+}
+
+/// Each `room_state_*` read answers from the rows of the room's current state.
+///
+/// The chain's rows of four of the cells are deleted, so the chain would answer
+/// every one of them otherwise: with no create and no Alice, the older topic and
+/// Bob's join.
+#[tokio::test]
+#[tracing::instrument(level = "debug", skip_all)]
+async fn current_state_reads_take_the_current_rows() -> Result {
+	let Some((fixture, seeded)) = manifold_fixture().await? else {
+		return Ok(());
+	};
+
+	let services = &fixture.services;
+	let dropped = [
+		(0, ("m.room.create", "")),
+		(0, ("m.room.member", "@alice:localhost")),
+		(1, ("m.room.member", "@bob:localhost")),
+		(1, ("m.room.topic", "")),
+	];
+
+	for (index, cell) in dropped {
+		seeded.drop_chain_row(services, index, cell)?;
+	}
+
+	let answers = current_reads(&services.state_accessor, &seeded.room_id).await;
+
+	assert_eq!(
+		answers[..HANDLELESS],
+		expected_current_reads()[..HANDLELESS],
+		"the reads of the room's second state"
+	);
 
 	Ok(())
 }

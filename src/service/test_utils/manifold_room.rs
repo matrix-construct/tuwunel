@@ -10,16 +10,20 @@ use ruma::{
 	user_id,
 };
 use serde_json::{Value as JsonValue, from_value, json};
-use tuwunel_core::{Result, config::Figment};
+use tuwunel_core::{Result, config::Figment, implement};
+use tuwunel_database::serialize_key;
 use tuwunel_matrix::{EventTypeExt, TypeStateKey};
 
 use super::{Fixture, alice, fixture, pdu_json, set_room_state, store_state_event};
 use crate::{
 	Services,
 	rooms::{
-		manifold::tests::{
-			oracle::{Edit, Oracle},
-			rows::store,
+		manifold::{
+			key::{MainKey, Position},
+			tests::{
+				oracle::{Edit, Oracle},
+				rows::store,
+			},
 		},
 		short::{ShortEventId, ShortStateHash},
 	},
@@ -133,25 +137,43 @@ pub(crate) async fn manifold_room(services: &Services) -> Result<Room> {
 	})
 }
 
-impl Room {
-	/// Records the room's first version as the state before each event.
-	///
-	/// Returns the version's handle.
-	pub(crate) fn record_first(
-		&self,
-		services: &Services,
-		events: [ShortEventId; 2],
-	) -> ShortStateHash {
-		let first = self.versions[0];
+/// Deletes a cell's row at one of the room's chain versions.
+///
+/// A read of that version's own rows then gives the cell's earlier event, or
+/// none, where the room's current state still gives the event itself.
+#[implement(Room)]
+pub(crate) fn drop_chain_row(
+	&self,
+	services: &Services,
+	index: usize,
+	(event_type, state_key): (&str, &str),
+) -> Result {
+	let position = Position(self.versions[index]);
+	let key: MainKey<'_> = (&self.room_id, event_type, state_key, position);
 
-		for shorteventid in events {
-			services
-				.state
-				.put_event_state((shorteventid, first));
-		}
+	services.db["roomcellposition_shorteventid"].remove(&serialize_key(key)?);
 
-		first
+	Ok(())
+}
+
+/// Records the room's first version as the state before each event.
+///
+/// Returns the version's handle.
+#[implement(Room)]
+pub(crate) fn record_first(
+	&self,
+	services: &Services,
+	events: [ShortEventId; 2],
+) -> ShortStateHash {
+	let first = self.versions[0];
+
+	for shorteventid in events {
+		services
+			.state
+			.put_event_state((shorteventid, first));
 	}
+
+	first
 }
 
 /// Lists the cells one of the room's states holds.

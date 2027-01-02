@@ -4,6 +4,9 @@
 //! error of a missing state pointer, and a database error where the pointer's state
 //! has no rows. A stream yields one database error for either, and ends.
 
+#[cfg(test)]
+mod tests;
+
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{OwnedEventId, RoomId, events::StateEventType};
 use serde::Deserialize;
