@@ -11,7 +11,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashMap, convert::identity, vec::IntoIter};
+use std::vec::IntoIter;
 
 use futures::{FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use ruma::{
@@ -40,9 +40,6 @@ use crate::rooms::{manifold::Version, short::ShortEventId, timeline::Mapped};
 type Listing = ((Vec<StateKey>, Vec<ShortEventId>), Vec<Error>);
 
 type EventIds = IntoIter<OwnedEventId>;
-
-/// How many of each event's occurrences a read leaves out.
-type Omitted = HashMap<ShortEventId, usize>;
 
 pub(super) type KeyedEntry = (TypeStateKey, ShortEventId);
 
@@ -497,10 +494,7 @@ pub(super) fn full_pdus<'a, Ids>(&'a self, ids: Ids) -> impl Stream<Item = Pdu> 
 where
 	Ids: Stream<Item = Result<ShortEventId>> + Send + 'a,
 {
-	self.services
-		.short
-		.multi_get_eventid_from_short(ids.ignore_err())
-		.ready_filter_map(Result::ok)
+	self.resolvable(ids.ignore_err())
 		.broad_filter_map(async |event_id: OwnedEventId| {
 			self.services
 				.timeline
@@ -546,21 +540,15 @@ pub fn state_full_event_ids<'a, Handle>(
 where
 	Handle: Into<Base<'a>>,
 {
-	let shorteventids = self.state_full_shorteventids(base).ignore_err();
-
-	self.services
-		.short
-		.multi_get_eventid_from_short(shorteventids)
-		.ready_filter_map(Result::ok)
+	self.resolvable(self.state_full_shorteventids(base).ignore_err())
 }
 
 /// Streams the resolvable event IDs of a snapshot without the member events
 /// `omit` selects.
 ///
 /// Best effort, as [`Self::state_full_event_ids`] is. Each member cell whose
-/// state key is a user ID `omit` selects removes one occurrence of its event, so
-/// an entry of another cell stays even when an omitted one names the same event.
-/// The base is resolved once for both of its reads.
+/// state key is a user ID `omit` selects is left out by its key, so an entry of
+/// another cell stays even when an omitted one names the same event.
 #[implement(super::Service)]
 pub fn state_full_event_ids_omitting_members<'a, Handle, Omit>(
 	&'a self,
@@ -571,65 +559,32 @@ where
 	Handle: Into<Base<'a>>,
 	Omit: Fn(&UserId) -> bool + Send + 'a,
 {
-	let kept = self.routed(base.into(), move |version: &Version| {
-		let whole = version.clone(); // outlives the borrow, for the read after the fold
-		let surviving =
-			move |omitted| surviving(self.shorteventids_on(&whole).ignore_err(), omitted);
+	let kept = self
+		.state_full_keyed(base)
+		.ignore_err()
+		.ready_filter(move |((event_type, state_key), _)| {
+			let member = event_type == &StateEventType::RoomMember;
+			let omitted = member && <&UserId>::try_from(state_key.as_str()).is_ok_and(&omit);
 
-		self.services
-			.manifold
-			.version_type(version, &StateEventType::RoomMember)
-			.ready_filter_map(Result::ok)
-			.ready_filter(move |(state_key, _)| {
-				<&UserId>::try_from(state_key.as_str()).is_ok_and(&omit)
-			})
-			.map(at!(1))
-			.ready_fold_default(count_omitted)
-			.map(surviving)
-			.flatten_stream()
-			.map(Ok)
-	});
+			!omitted
+		})
+		.map(at!(1));
 
+	self.resolvable(kept)
+}
+
+/// Resolves short event IDs in batches, in their order.
+///
+/// Best effort: one that names no event is skipped.
+#[implement(super::Service)]
+fn resolvable<'a, Ids>(&'a self, ids: Ids) -> impl Stream<Item = OwnedEventId> + Send + 'a
+where
+	Ids: Stream<Item = ShortEventId> + Send + 'a,
+{
 	self.services
 		.short
-		.multi_get_eventid_from_short(kept.ignore_err())
+		.multi_get_eventid_from_short(ids)
 		.ready_filter_map(Result::ok)
-}
-
-fn surviving<Entries>(
-	entries: Entries,
-	omitted: Omitted,
-) -> impl Stream<Item = ShortEventId> + Send
-where
-	Entries: Stream<Item = ShortEventId> + Send,
-{
-	entries
-		.ready_scan(omitted, |omitted, shorteventid| Some(take_kept(omitted, shorteventid)))
-		.ready_filter_map(identity)
-}
-
-/// Keeps an entry unless an omitted occurrence of its event remains, which the
-/// entry then uses up.
-fn take_kept(omitted: &mut Omitted, shorteventid: ShortEventId) -> Option<ShortEventId> {
-	let Some(count) = omitted
-		.get_mut(&shorteventid)
-		.filter(|count| **count > 0)
-	else {
-		return Some(shorteventid);
-	};
-
-	*count = count.saturating_sub(1);
-	None
-}
-
-/// Counts one more omitted occurrence of an event.
-fn count_omitted(mut omitted: Omitted, shorteventid: ShortEventId) -> Omitted {
-	omitted
-		.entry(shorteventid)
-		.and_modify(|count| *count = count.saturating_add(1))
-		.or_insert(1);
-
-	omitted
 }
 
 /// Streams every entry's short event ID in a snapshot, in its order.

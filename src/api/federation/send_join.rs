@@ -223,7 +223,7 @@ async fn create_join_event(
 
 	let omits = |user_id: &UserId| omits_member(user_id, &joining_user, &heroes);
 
-	// An event whose state key cannot be read is kept.
+	// A member event whose state key is no user ID is kept.
 	let state_ids = if omit_members {
 		accessor
 			.state_full_event_ids_omitting_members(base, omits)

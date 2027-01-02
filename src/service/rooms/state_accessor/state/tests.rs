@@ -190,6 +190,7 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 	let services = &fixture.services;
 	let accessor = &services.state_accessor;
 	let (member, pinned) = (StateEventType::RoomMember, StateEventType::RoomPinnedEvents);
+	let (custom, custom_event) = (StateEventType::from("org.example.cell"), event_id!("$custom"));
 	let (joiner, hero) = (user_id!("@joiner:localhost"), user_id!("@hero:localhost"));
 	let (create, joined) = (event_id!("$create"), event_id!("$joiner"));
 	let (heroic, bad) = (event_id!("$hero"), event_id!("$bad"));
@@ -199,6 +200,7 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 		(&member, joiner.as_str(), joined),
 		(&member, hero.as_str(), heroic),
 		(&member, "@other:localhost", event_id!("$other")),
+		(&custom, "@other:localhost", custom_event),
 		(&member, "not-a-user", bad),
 		(&StateEventType::RoomTopic, "", event_id!("$unmapped")),
 		(&member, "@twin:localhost", twin),
@@ -222,7 +224,7 @@ async fn each_omitted_member_removes_one_occurrence() -> Result {
 
 	assert_eq!(
 		retained,
-		[bad, create, heroic, joined, twin].map(ToOwned::to_owned),
+		[bad, create, custom_event, heroic, joined, twin].map(ToOwned::to_owned),
 		"the read is not every resolvable event less one occurrence per omitted member"
 	);
 
